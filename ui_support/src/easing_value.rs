@@ -1,4 +1,7 @@
-use std::sync::{Mutex, OnceLock};
+use std::sync::{
+    OnceLock,
+    atomic::{AtomicBool, Ordering},
+};
 
 use glam::{Vec2, Vec3};
 use nenobi::array::{TimeBaseEasingValueN, TimeBaseEasingValueNFactory};
@@ -10,12 +13,10 @@ pub struct EasingPointN<const N: usize> {
     v: TimeBaseEasingValueN<f32, N>,
     duration: Duration,
     easing_func: fn(f32) -> f32,
-    last_evaluation: Mutex<LastEvaluation>,
-}
-
-struct LastEvaluation {
-    time: i64,
-    in_animation: bool,
+    // 進行中のアニメーションが全て終わる時刻
+    animation_end: i64,
+    // animation_end を過ぎた後の最後の一回の in_animation 判定を済ませたか
+    settled: AtomicBool,
 }
 
 // FIXME このキャストなんだかばかばかしいから直したい
@@ -33,10 +34,8 @@ impl<const N: usize> EasingPointN<N> {
             v,
             duration: Duration::from_millis(500),
             easing_func: nenobi::functions::sin_out,
-            last_evaluation: Mutex::new(LastEvaluation {
-                time: now_millis_i64(),
-                in_animation: true,
-            }),
+            animation_end: now_millis_i64(),
+            settled: AtomicBool::new(false),
         }
     }
 
@@ -55,43 +54,36 @@ impl<const N: usize> EasingPointN<N> {
     // 実用上、前回の in_animation の次の判定時は true を返しておかないと
     // last_value と同一の値の current_value を取りづらいので
     // 最後の一回だけアニメーション中ではなくても true を返す。
+    // 文字ごとに毎フレーム呼ばれるため、ロックを取らずに時刻の比較だけで判定する。
     pub fn in_animation(&self) -> bool {
-        let now = now_millis_i64();
-        let mut last_evaluation = self.last_evaluation.lock().unwrap();
-        if now == last_evaluation.time {
-            return last_evaluation.in_animation;
+        if now_millis_i64() <= self.animation_end {
+            return true;
         }
-        let last_in_animation = last_evaluation.in_animation;
-        let current_in_animation = self.v.in_animation();
-        *last_evaluation = LastEvaluation {
-            time: now,
-            in_animation: current_in_animation,
-        };
-        last_in_animation || current_in_animation
+        !self.settled.swap(true, Ordering::Relaxed)
     }
 
     pub fn update(&mut self, v: [f32; N]) {
         let modify = self.v.update(v, self.duration, self.easing_func);
-        self.last_evaluation
-            .lock()
-            .map(|mut last_evaluation| {
-                last_evaluation.time = now_millis_i64();
-                last_evaluation.in_animation = last_evaluation.in_animation || modify;
-            })
-            .unwrap();
-        self.gc();
+        self.after_modify(modify);
     }
 
     pub fn add(&mut self, v: [f32; N]) {
         let modify = self.v.add(v, self.duration, self.easing_func);
-        self.last_evaluation
-            .lock()
-            .map(|mut last_evaluation| {
-                last_evaluation.time = now_millis_i64();
-                last_evaluation.in_animation = last_evaluation.in_animation || modify;
-            })
-            .unwrap();
-        self.gc();
+        self.after_modify(modify);
+    }
+
+    #[inline]
+    fn after_modify(&mut self, modify: bool) {
+        // 値が変わらなければキューは増えないので、時刻の取得や gc は不要
+        if !modify {
+            return;
+        }
+        let now = now_millis_i64();
+        self.animation_end = self
+            .animation_end
+            .max(now + self.duration.as_millis() as i64);
+        *self.settled.get_mut() = false;
+        self.v.gc();
     }
 
     pub fn update_duration_and_easing_func(

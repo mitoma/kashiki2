@@ -14,7 +14,7 @@ use font_rasterizer::{
 
 use crate::{retiring::RetireId, ui::caret_char};
 
-#[derive(PartialEq, Eq, PartialOrd, Ord)]
+#[derive(PartialEq, Eq, PartialOrd, Ord, Clone, Copy)]
 pub struct TextInstancesKey {
     c: char,
     position: CellPosition,
@@ -38,11 +38,11 @@ impl From<Caret> for TextInstancesKey {
 }
 
 impl TextInstancesKey {
-    pub(crate) fn to_instance_key(&self) -> InstanceKey {
+    pub(crate) fn to_instance_key(self) -> InstanceKey {
         InstanceKey::Position(self.position.row, self.position.col)
     }
 
-    pub(crate) fn to_preedit_instance_key(&self) -> InstanceKey {
+    pub(crate) fn to_preedit_instance_key(self) -> InstanceKey {
         InstanceKey::PreeditPosition(self.position.row, self.position.col)
     }
 }
@@ -114,6 +114,60 @@ impl TextInstances {
             instances.remove(&key.to_instance_key())
         } else {
             None
+        }
+    }
+
+    /// 複数のインスタンスを同時に移動する。移動したインスタンスには `f` を適用する。
+    /// 移動は同時に行われたものとして扱うので、移動元と移動先が連鎖していても順序は問わない。
+    pub(crate) fn move_many<P: Copy>(
+        &mut self,
+        mut moves: Vec<(TextInstancesKey, TextInstancesKey, P)>,
+        device: &Device,
+        mut f: impl FnMut(&mut InstanceAttributes, P),
+    ) {
+        moves.sort_unstable_by_key(|(from, ..)| *from);
+
+        let mut two_phase_moves = Vec::new();
+        let mut rest = moves.as_slice();
+        while let Some((first, ..)) = rest.first() {
+            let c = first.c;
+            let group_len = rest.partition_point(|(from, ..)| from.c == c);
+            let (group, next) = rest.split_at(group_len);
+            rest = next;
+
+            let same_char = group.iter().all(|(_, to, _)| to.c == c);
+            let Some(instances) = self.glyph_instances.get_mut(&c) else {
+                continue;
+            };
+            // 移動数がグリフのインスタンス数に比べて少ない場合は個別に移動した方が安い
+            if !same_char || group.len() * 8 < instances.len() {
+                two_phase_moves.extend(group.iter().map(|(from, to, p)| (from, to, *p)));
+                continue;
+            }
+            instances.remap_keys(|key, instance| {
+                let InstanceKey::Position(row, col) = key else {
+                    return key;
+                };
+                let position = CellPosition { row, col };
+                match group.binary_search_by(|(from, ..)| from.position.cmp(&position)) {
+                    Ok(idx) => {
+                        let (_, to, p) = &group[idx];
+                        f(instance, *p);
+                        to.to_instance_key()
+                    }
+                    Err(_) => key,
+                }
+            });
+        }
+
+        // 移動元を全て取り除いてから移動先に追加することで、同時に移動したものとして扱う
+        let removed: Vec<_> = two_phase_moves
+            .into_iter()
+            .filter_map(|(from, to, p)| self.remove(from).map(|instance| (to, instance, p)))
+            .collect();
+        for (to, mut instance, p) in removed {
+            f(&mut instance, p);
+            self.add(*to, instance, device);
         }
     }
 

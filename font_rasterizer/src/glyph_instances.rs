@@ -54,6 +54,13 @@ impl GlyphInstances {
         self.instances.clear();
     }
 
+    pub fn remap_keys(
+        &mut self,
+        f: impl FnMut(InstanceKey, &mut InstanceAttributes) -> InstanceKey,
+    ) {
+        self.instances.remap_keys(f);
+    }
+
     pub fn update_buffer(&mut self, device: &wgpu::Device, queue: &wgpu::Queue) {
         self.instances.update_buffer(device, queue);
     }

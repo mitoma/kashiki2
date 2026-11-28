@@ -3,7 +3,7 @@ use std::{
     fmt::{Debug, Display},
 };
 
-use glam::{Mat4, Vec3};
+use glam::{Mat4, Vec3, Vec4};
 use web_time::Duration;
 
 use crate::{color_theme::SolarizedColor, motion::MotionFlags, time::now_millis};
@@ -79,24 +79,21 @@ impl InstanceAttributes {
     }
 
     fn as_raw(&self) -> InstanceRaw {
-        let world_scale =
-            Mat4::from_scale(Vec3::new(self.world_scale[0], self.world_scale[1], 1.0));
-        let translation = Mat4::from_translation(self.position);
-        let rotation = Mat4::from_quat(self.rotation);
-        let local_scale = Mat4::from_scale(Vec3::new(
-            self.instance_scale[0],
-            self.instance_scale[1],
-            1.0,
-        ));
-        // world_scale * translation の順なので、world_scale は位置にも効く。
+        // world_scale * translation * rotation * local_scale と同じ行列を、行列積を使わずに組み立てる。
+        // world_scale は translation より前に掛かるので位置にも効く。
         // 位置を保ったまま glyph サイズだけ変えたい場合は instance_scale を使う。
-        let model = world_scale
-            .mul_mat4(&translation)
-            .mul_mat4(&rotation)
-            .mul_mat4(&local_scale)
-            .to_cols_array_2d();
+        let mut model = Mat4::from_scale_rotation_translation(
+            Vec3::new(self.instance_scale[0], self.instance_scale[1], 1.0),
+            self.rotation,
+            self.position,
+        );
+        let world_scale = Vec4::new(self.world_scale[0], self.world_scale[1], 1.0, 1.0);
+        model.x_axis *= world_scale;
+        model.y_axis *= world_scale;
+        model.z_axis *= world_scale;
+        model.w_axis *= world_scale;
         InstanceRaw {
-            model,
+            model: model.to_cols_array_2d(),
             color: [self.color[0], self.color[1], self.color[2], self.alpha],
             motion: self.motion.into(),
             start_time: self.start_time,
@@ -284,10 +281,32 @@ where
         self.monotonic_key = 0;
     }
 
+    /// 全インスタンスのキーを `f` の返す値で付け替える。
+    /// 大量のインスタンスを同時に移動する場合に、一件ずつ remove/insert するより高速に処理できる。
+    pub fn remap_keys(
+        &mut self,
+        mut f: impl FnMut(InstanceKey, &mut InstanceAttributes) -> InstanceKey,
+    ) {
+        self.updated = true;
+        let values = std::mem::take(&mut self.values);
+        self.values = values
+            .into_iter()
+            .map(|(key, mut value)| (f(key, &mut value), value))
+            .collect();
+    }
+
     pub fn update_buffer(&mut self, device: &wgpu::Device, queue: &wgpu::Queue) {
         if self.updated {
-            let value_raws: Vec<InstanceRaw> = self.values.values().map(|v| v.as_raw()).collect();
-            self.may_warp = self.values.values().any(|v| v.motion.may_warp());
+            let mut may_warp = false;
+            let value_raws: Vec<InstanceRaw> = self
+                .values
+                .values()
+                .map(|v| {
+                    may_warp |= v.motion.may_warp();
+                    v.as_raw()
+                })
+                .collect();
+            self.may_warp = may_warp;
 
             // バッファサイズが既存のバッファを上回る場合はバッファを作り直す。
             let buffer_size = (self.values.len() as u64 / DEFAULT_BUFFER_UNIT) + 1;

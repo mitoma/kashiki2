@@ -817,28 +817,27 @@ impl TextEdit {
                     self.caret_states.retire_caret(c, &self.config);
                 }
                 BulkedChangeEvent::MultipleMoveCharEvents(events) => {
-                    // events は昇順、または降順でソートされている場合があり、その順序を無視して move_char を実行すると
-                    // AA というように文字が連続している場合に正しく移動が行われないため順序を尊重する。
+                    // move_chars は全ての移動を同時に行うため、AA のように文字が連続していても events の順序に依存しない。
                     // ただし、アニメーションの順序はソート順とは異なるためそのカウンターは降順の時にも昇順で与える。
                     let events_len = events.len();
                     let sort_order = detect_sort_order(&events);
 
-                    for (from, to) in events.into_iter() {
-                        let gain = char_change_counter.move_char as f32 / events_len as f32;
-                        let gain = match sort_order {
-                            SortOrder::Ascending => gain,
-                            SortOrder::Descending => 1.0 - gain,
-                            SortOrder::Unsorted => gain,
-                        };
-                        self.char_states.move_char(
-                            from,
-                            to,
-                            (500.0 * gain) as u32,
-                            &self.config,
-                            device,
-                        );
-                        char_change_counter.move_char += 1;
-                    }
+                    let moves = events
+                        .into_iter()
+                        .enumerate()
+                        .map(|(idx, (from, to))| {
+                            let gain = (char_change_counter.move_char as usize + idx) as f32
+                                / events_len as f32;
+                            let gain = match sort_order {
+                                SortOrder::Ascending => gain,
+                                SortOrder::Descending => 1.0 - gain,
+                                SortOrder::Unsorted => gain,
+                            };
+                            (from, to, (500.0 * gain) as u32)
+                        })
+                        .collect();
+                    char_change_counter.move_char += events_len as u32;
+                    self.char_states.move_chars(moves, &self.config, device);
                 }
             }
         }

@@ -161,7 +161,11 @@ impl ViewElementState {
 // 文字の 3 次元上の位置と画面上のインスタンスを管理する構造体
 #[derive(Default)]
 pub(crate) struct CharStates {
-    chars: BTreeMap<BufferChar, ViewElementState>,
+    // 値を Box にしておくことで、大量の文字を移動する際に BTreeMap 内で大きな構造体のコピーが起きないようにする
+    chars: BTreeMap<BufferChar, Box<ViewElementState>>,
+    // chars のうちアニメーション中のものがあるかもしれないか。
+    // false の間は update_instances で chars の走査を省略する。
+    chars_need_scan: bool,
     preedit_chars: BTreeMap<BufferChar, ViewElementState>,
     removed_chars: Retiring<(BufferChar, ViewElementState)>,
     pub(crate) instances: TextInstances,
@@ -172,8 +176,10 @@ impl CharStates {
         &mut self,
         c: &BufferChar,
     ) -> Option<(&mut ViewElementState, &mut InstanceAttributes)> {
+        self.chars_need_scan = true;
         self.chars
             .get_mut(c)
+            .map(|state| &mut **state)
             .zip(self.instances.get_mut(&(*c).into()))
     }
 
@@ -256,7 +262,8 @@ impl CharStates {
         let (state, instance) =
             self.crate_state_and_attribute(position, color, counter, text_context);
 
-        self.chars.insert(c, state);
+        self.chars.insert(c, Box::new(state));
+        self.chars_need_scan = true;
         self.instances.add(c.into(), instance, device);
     }
 
@@ -285,7 +292,8 @@ impl CharStates {
         };
         state.base_color = ThemedColor::Text;
         state.in_selection = false;
-        self.chars.insert(to, state);
+        self.chars.insert(to, Box::new(state));
+        self.chars_need_scan = true;
 
         if let Some(instance) = self.instances.remove_preedit(&from.into()) {
             self.instances.add(to.into(), instance, device);
@@ -354,15 +362,67 @@ impl CharStates {
                 .motion_gain
                 .update([text_context.char_easings.move_char.gain]);
             self.chars.insert(to, position);
+            self.chars_need_scan = true;
         }
         if let Some(mut instance) = self.instances.remove(&from.into()) {
-            instance.motion = text_context.char_easings.move_char.motion;
-            if instance.start_time + (instance.duration.as_millis() as u32) < now_millis() {
-                instance.start_time = now_millis() + counter;
-            }
-            instance.duration = text_context.char_easings.move_char.duration;
+            apply_move_char_motion(&mut instance, counter, now_millis(), text_context);
             self.instances.add(to.into(), instance, device);
         }
+    }
+
+    /// 複数の文字を同時に移動する。行頭への挿入などで大量の文字が移動する場合に、
+    /// 一件ずつ BTreeMap を更新するのではなく、まとめて作り直すことで高速に処理する。
+    /// moves の要素は (移動元, 移動先, アニメーション開始の遅延) を表す。
+    pub(crate) fn move_chars(
+        &mut self,
+        moves: Vec<(BufferChar, BufferChar, u32)>,
+        text_context: &TextContext,
+        device: &Device,
+    ) {
+        if moves.is_empty() {
+            return;
+        }
+        self.chars_need_scan = true;
+        let gain = [text_context.char_easings.move_char.gain];
+
+        if moves.len() * 8 < self.chars.len() {
+            // 移動元を全て取り除いてから移動先に追加することで、同時に移動したものとして扱う
+            let moved: Vec<_> = moves
+                .iter()
+                .filter_map(|(from, to, _)| self.chars.remove(from).map(|state| (*to, state)))
+                .collect();
+            for (to, mut state) in moved {
+                state.motion_gain.update(gain);
+                self.chars.insert(to, state);
+            }
+        } else {
+            let mut sorted_moves: Vec<(BufferChar, BufferChar)> =
+                moves.iter().map(|(from, to, _)| (*from, *to)).collect();
+            sorted_moves.sort_unstable_by_key(|(from, _)| *from);
+            let chars = std::mem::take(&mut self.chars);
+            self.chars = chars
+                .into_iter()
+                .map(|(c, mut state)| {
+                    match sorted_moves.binary_search_by(|(from, _)| from.cmp(&c)) {
+                        Ok(idx) => {
+                            state.motion_gain.update(gain);
+                            (sorted_moves[idx].1, state)
+                        }
+                        Err(_) => (c, state),
+                    }
+                })
+                .collect();
+        }
+
+        let now = now_millis();
+        let moves = moves
+            .into_iter()
+            .map(|(from, to, counter)| (from.into(), to.into(), counter))
+            .collect();
+        self.instances
+            .move_many(moves, device, |instance, counter| {
+                apply_move_char_motion(instance, counter, now, text_context)
+            });
     }
 
     pub(crate) fn update_states(
@@ -388,20 +448,10 @@ impl CharStates {
         update_request: &ViewElementStateUpdateRequest,
         text_context: &TextContext,
     ) {
-        if self.chars.contains_key(c) {
-            self.update_char_state(c, update_request, text_context);
-        } else if self.preedit_chars.contains_key(c) {
-            self.update_preedit_state(c, update_request, text_context);
-        }
-    }
-
-    fn update_char_state(
-        &mut self,
-        c: &BufferChar,
-        update_request: &ViewElementStateUpdateRequest,
-        text_context: &TextContext,
-    ) {
         if let Some(c_pos) = self.chars.get_mut(c) {
+            self.chars_need_scan = true;
+            Self::apply_update_request(c_pos, update_request, text_context);
+        } else if let Some(c_pos) = self.preedit_chars.get_mut(c) {
             Self::apply_update_request(c_pos, update_request, text_context);
         }
     }
@@ -450,6 +500,7 @@ impl CharStates {
     }
 
     pub(crate) fn update_char_theme(&mut self, color_theme: &ColorTheme) {
+        self.chars_need_scan = true;
         self.chars.iter_mut().for_each(|(_, i)| {
             let color = if i.in_selection {
                 i.base_color.get_selection_color(color_theme)
@@ -477,14 +528,22 @@ impl CharStates {
         text_context: &TextContext,
     ) {
         // update chars
-        for (c, i) in self.chars.iter_mut() {
-            if !update_environment && !i.in_animation() {
-                continue;
+        if update_environment || self.chars_need_scan {
+            let mut animating = update_environment;
+            for (c, i) in self.chars.iter_mut() {
+                if !update_environment {
+                    if !i.in_animation() {
+                        continue;
+                    }
+                    animating = true;
+                }
+                if let Some(instance) = self.instances.get_mut(&(*c).into()) {
+                    let char_rotation = calc_rotation(c.c, text_context, char_width_calcurator);
+                    update_instance(instance, i, model_attribuetes, char_rotation);
+                }
             }
-            if let Some(instance) = self.instances.get_mut(&(*c).into()) {
-                let char_rotation = calc_rotation(c.c, text_context, char_width_calcurator);
-                update_instance(instance, i, model_attribuetes, char_rotation);
-            }
+            // 全ての文字のアニメーションが終わった(最後の一回の判定も済んだ)ら、次に状態が変わるまで走査しない
+            self.chars_need_scan = animating;
         }
 
         // update removed chars
@@ -514,10 +573,11 @@ impl CharStates {
     // 文字を削除アニメーションに入れ、アニメーションが終わる時刻に破棄されるようにする。
     // remove_char_mode が Immediate の場合は次の更新で破棄される
     pub(crate) fn retire_char(&mut self, c: BufferChar, counter: u32, text_context: &TextContext) {
-        let Some(mut state) = self.chars.remove(&c) else {
+        let Some(state) = self.chars.remove(&c) else {
             self.instances.remove(&c.into());
             return;
         };
+        let mut state = *state;
         let deadline = start_char_retirement(
             &mut state,
             self.instances.get_mut(&c.into()),
@@ -536,6 +596,7 @@ impl CharStates {
     }
 
     pub(crate) fn set_motion_and_color(&mut self, text_context: &TextContext) {
+        self.chars_need_scan = true;
         if text_context.psychedelic {
             let mut rng = font_rasterizer::random::rng();
             for (c, i) in self.chars.iter_mut() {
@@ -871,6 +932,20 @@ impl CaretStates {
 }
 
 #[inline]
+fn apply_move_char_motion(
+    instance: &mut InstanceAttributes,
+    counter: u32,
+    now: u32,
+    text_context: &TextContext,
+) {
+    instance.motion = text_context.char_easings.move_char.motion;
+    if instance.start_time + (instance.duration.as_millis() as u32) < now {
+        instance.start_time = now + counter;
+    }
+    instance.duration = text_context.char_easings.move_char.duration;
+}
+
+#[inline]
 fn update_instance(
     instance: &mut InstanceAttributes,
     view_char_state: &mut ViewElementState,
@@ -894,13 +969,12 @@ fn update_instance(
     // set position
     let [x, y, z] = view_char_state.position.current();
     // モデル全体を回転させた後にモデルとしての中心を真ん中に移動する
-    let pos =
-        (Mat4::from_quat(model_attribuetes.rotation).mul_mat4(&Mat4::from_translation(Vec3 {
+    let pos = model_attribuetes.rotation
+        * Vec3 {
             x: x - model_attribuetes.center.x,
             y: y - model_attribuetes.center.y,
             z,
-        })))
-        .w_axis;
+        };
     // そのあと、World に対しての位置を考慮して移動する
     let new_position = Vec3 {
         x: pos.x + model_attribuetes.position.x,
