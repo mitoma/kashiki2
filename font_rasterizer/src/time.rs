@@ -1,6 +1,9 @@
 use std::{
     collections::VecDeque,
-    sync::{LazyLock, Mutex},
+    sync::{
+        LazyLock, Mutex,
+        atomic::{AtomicBool, AtomicU32, Ordering},
+    },
 };
 
 use web_time::{Duration, SystemTime};
@@ -101,19 +104,41 @@ fn internal_now_millis() -> u128 {
 
 static CLOCK: LazyLock<Mutex<SystemClock>> = LazyLock::new(|| Mutex::new(SystemClock::new()));
 
+// now_millis は文字ごとのアニメーション判定などで 1 フレームに数万回呼ばれるため、
+// 時刻が固定されるモードでは CLOCK のロックを取らずに読めるよう値を公開しておく。
+static FROZEN_CLOCK_ENABLED: AtomicBool = AtomicBool::new(false);
+static FROZEN_NOW_MILLIS: AtomicU32 = AtomicU32::new(0);
+
+fn publish_frozen_clock(clock: &SystemClock) {
+    match clock.clock_mode {
+        ClockMode::System => FROZEN_CLOCK_ENABLED.store(false, Ordering::Release),
+        ClockMode::StepByStep | ClockMode::Fixed => {
+            FROZEN_NOW_MILLIS.store(clock.now_millis(), Ordering::Release);
+            FROZEN_CLOCK_ENABLED.store(true, Ordering::Release);
+        }
+    }
+}
+
 pub fn set_clock_mode(clock_mode: ClockMode) {
-    CLOCK.lock().unwrap().clock_mode = clock_mode;
+    let mut clock = CLOCK.lock().unwrap();
+    clock.clock_mode = clock_mode;
+    publish_frozen_clock(&clock);
 }
 
 // 初回計測時を 0 としてそれからの経過ミリ秒を返す。
 // u32 の範囲を超えたら 0 に巻き戻る(49日ほど)
 pub fn now_millis() -> u32 {
+    if FROZEN_CLOCK_ENABLED.load(Ordering::Acquire) {
+        return FROZEN_NOW_MILLIS.load(Ordering::Acquire);
+    }
     CLOCK.lock().unwrap().now_millis()
 }
 
 // 1 フレームごとに呼ばれる前提。フレーム時刻の記録(FPS 計測)も兼ねる。
 pub fn increment_fixed_clock(duration: Duration) {
-    CLOCK.lock().unwrap().increment(duration);
+    let mut clock = CLOCK.lock().unwrap();
+    clock.increment(duration);
+    publish_frozen_clock(&clock);
 }
 
 // 現在時刻から遡って直近 1 秒間に increment_fixed_clock が呼ばれた回数から算出した FPS を返す。
