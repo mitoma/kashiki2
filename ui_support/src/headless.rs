@@ -1,6 +1,7 @@
 use std::collections::VecDeque;
 
 use font_rasterizer::{
+    gpu_timer::GpuPassTimes,
     random::set_random_seed,
     time::{ClockMode, increment_fixed_clock, set_clock_mode},
 };
@@ -44,17 +45,41 @@ pub struct FrameStats {
     pub frames: usize,
     pub average: Duration,
     pub max: Duration,
+    /// レンダーパスごとの GPU 時間の平均。タイムスタンプクエリが使えない環境では None
+    pub gpu_average: Option<GpuPassTimes>,
+}
+
+struct FrameSample {
+    duration: Duration,
+    gpu: Option<GpuPassTimes>,
 }
 
 impl FrameStats {
-    fn from_durations(durations: &VecDeque<Duration>) -> Self {
-        let total: Duration = durations.iter().sum();
+    fn from_samples(samples: &VecDeque<FrameSample>) -> Self {
+        let count = samples.len() as u32;
+        let total: Duration = samples.iter().map(|sample| sample.duration).sum();
+        let gpu_average = samples
+            .iter()
+            .map(|sample| sample.gpu)
+            .collect::<Option<Vec<_>>>()
+            .filter(|gpu| !gpu.is_empty())
+            .map(|gpu| {
+                let mut average = GpuPassTimes::default();
+                for (index, slot) in average.0.iter_mut().enumerate() {
+                    let sum: Duration = gpu.iter().map(|times| times.0[index]).sum();
+                    *slot = sum / count;
+                }
+                average
+            });
         Self {
-            frames: durations.len(),
-            average: total
-                .checked_div(durations.len() as u32)
+            frames: samples.len(),
+            average: total.checked_div(count).unwrap_or_default(),
+            max: samples
+                .iter()
+                .map(|sample| sample.duration)
+                .max()
                 .unwrap_or_default(),
-            max: durations.iter().max().copied().unwrap_or_default(),
+            gpu_average,
         }
     }
 
@@ -111,7 +136,7 @@ where
     let mut result = HeadlessExit::Timeout {
         frames: options.max_frames,
     };
-    let mut frame_durations = VecDeque::with_capacity(FRAME_STATS_WINDOW);
+    let mut frame_samples = VecDeque::with_capacity(FRAME_STATS_WINDOW);
     for frame in 0..options.max_frames {
         let frame_start = Instant::now();
         let mut requests = FrameRequests::default();
@@ -124,11 +149,15 @@ where
             Ok(RenderTargetResponse::Image(image)) => image,
             _ => panic!("image is not found"),
         };
-        if frame_durations.len() == FRAME_STATS_WINDOW {
-            frame_durations.pop_front();
+        if frame_samples.len() == FRAME_STATS_WINDOW {
+            frame_samples.pop_front();
         }
-        frame_durations.push_back(frame_start.elapsed());
-        let frame_stats = FrameStats::from_durations(&frame_durations);
+        let duration = frame_start.elapsed();
+        frame_samples.push_back(FrameSample {
+            duration,
+            gpu: state.gpu_pass_times(),
+        });
+        let frame_stats = FrameStats::from_samples(&frame_samples);
         for name in requests.snapshots.drain(..) {
             on_snapshot(Snapshot {
                 name,

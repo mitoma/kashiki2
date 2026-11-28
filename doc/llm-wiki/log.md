@@ -1,4 +1,12 @@
 # Log
+## [2026-11-28] perf | Windfoil の非線形変形を変形格子メッシュで描画
+
+- 距離依存モーションのグリフを外接矩形 1 枚ではなく 12×12 の変形格子メッシュ (TriangleList) で描き、fragment の Newton 法を補間済み局所座標から 2 回だけ行う
+- 変形量の継続法と外接矩形計算 (`warped_bounds` / `bulged_bounds`) を削除。折り返し部分は塗らずに捨てる代わりに重なった層を両方描く
+- `windfoil_test` の GPU paths パス: 01_start 1.32 → 0.72 ms、02_zoomed 0.92 → 0.40 ms
+## [2026-11-28] feat | headless 実行で GPU パスごとの時間を記録
+
+- `TIMESTAMP_QUERY` が使える場合、`gpu_timer::GpuTimer` で paths / resolve / background / composite の各パスの GPU 時間を測り、`performance.log` に `gpu_*_ms` として残す
 ## [2026-11-28] perf | Windfoil の変形グリフ矩形がズーム時に画面全体へ広がる問題を修正
 
 - `warped_bounds` の余白を「最長の格子辺の半分を全体に加える」から「連続 3 格子点の弦からのずれをその 3 点の周りにだけ加える」に変更

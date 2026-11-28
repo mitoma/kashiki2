@@ -283,29 +283,29 @@ struct WindfoilOutput {
     @location(4) @interpolate(flat) matrix_3: vec4<f32>,
     @location(5) @interpolate(flat) motion: u32,
     @location(6) @interpolate(flat) amount: f32,
-    // 逆写像の継続段数。0 の場合は inverse_* のホモグラフィだけで局所座標へ戻せる。
-    @location(7) @interpolate(flat) warp_stages: u32,
+    // 1 の場合は変形格子のメッシュとして描かれ、local から Newton 法で局所座標を補正する。
+    // 0 の場合は inverse_* のホモグラフィだけで局所座標へ戻せる。
+    @location(7) @interpolate(flat) warped: u32,
     @location(8) @interpolate(flat) inverse_0: vec3<f32>,
     @location(9) @interpolate(flat) inverse_1: vec3<f32>,
     @location(10) @interpolate(flat) inverse_2: vec3<f32>,
+    // 変形格子の頂点が持つ変形前の局所座標。三角形内では透視補正つきで補間され、逆写像の初期値になる。
+    @location(11) local: vec2<f32>,
 };
 
-/// 変形量を 0 から少しずつ増やしながら逆写像を追うための段数。
-/// 1 段あたりの変形が小さいほど Newton 法が別の解へ飛びにくい。
-fn warp_stage_count(motion: u32, amount: f32) -> u32 {
-    let bounds = path_header.bounds;
-    let extent = max(abs(bounds.xy), abs(bounds.zw));
-    var strain = abs(amount);
-    if bit_check(motion, 25u) { strain *= extent.x; }
-    if bit_check(motion, 24u) { strain *= extent.y; }
-    if bit_check(motion, 23u) { strain *= length(extent); }
-    if any(rotation_axis(motion) != vec3<f32>(0.0)) { strain *= DOUBLE_PI; }
-    return clamp(u32(ceil(strain / WARP_STAGE_STRAIN)), 1u, WARP_MAX_STAGES);
-}
-
-const WARP_STAGE_STRAIN: f32 = 0.3;
-const WARP_MAX_STAGES: u32 = 16u;
+/// 1 頂点シェーダー呼び出しで描く四角形の頂点数。これ以降の頂点番号は変形格子のメッシュに使う。
+const QUAD_VERTICES: u32 = 6u;
+/// 変形格子の分割数。Rust 側の WARP_MESH_VERTICES と合わせる。
 const WARP_GRID: u32 = 12u;
+/// 変形格子の外周を広げる画素数。アンチエイリアスで縁の外側にも色が付く分を覆う。
+const WARP_EDGE_PIXELS: f32 = 2.0;
+/// 補間した局所座標から始める Newton 法の反復回数。
+const WARP_NEWTON_STEPS: u32 = 2u;
+
+/// TriangleList の 2 三角形で四角形を作るときの、頂点番号 (0..6) に対応する角。
+fn quad_corner(vertex: u32) -> vec2<f32> {
+    return vec2<f32>(f32((0x32u >> vertex) & 1u), f32((0x2Cu >> vertex) & 1u));
+}
 
 struct ProjectedBounds {
     lower: vec2<f32>,
@@ -333,55 +333,36 @@ fn clipped_edge_bounds(first: vec4<f32>, last: vec4<f32>, previous: ProjectedBou
     return bounds;
 }
 
-/// 連続する 3 格子点の間で曲線が膨らむ分を、その 3 点の周りだけに余白として加える。
-/// 中央の点が両端を結ぶ弦から離れている距離を膨らみの目安にする。滑らかな曲線なら 1 区間での膨らみはその 1/4 程度なので、余白は十分に大きい。
-/// 直線は透視投影しても直線なので、カメラに近く格子辺が長く写るだけでは余白は増えない。
-/// 余白を全体に加えると、画面外へ大きく写る点のずれで矩形が画面全体へ広がるため局所に留める。
-fn bulged_bounds(first: vec4<f32>, middle: vec4<f32>, last: vec4<f32>, previous: ProjectedBounds) -> ProjectedBounds {
-    if first.w <= 0.0 || middle.w <= 0.0 || last.w <= 0.0 { return previous; }
-    let start = first.xy / first.w;
-    let center = middle.xy / middle.w;
-    let end = last.xy / last.w;
-    let offset = center - start;
-    let chord = end - start;
-    let chord_length = length(chord);
-    let deviation = select(length(offset), abs(chord.x * offset.y - chord.y * offset.x) / chord_length, chord_length >= 1e-12);
-    var bounds = previous;
-    bounds.lower = min(bounds.lower, min(min(start, center), end) - deviation);
-    bounds.upper = max(bounds.upper, max(max(start, center), end) + deviation);
-    return bounds;
+/// 変形格子の外周の頂点を、画面上で WARP_EDGE_PIXELS 画素ぶん外へ広げる局所座標の量。
+/// 外向きに動かしたときの画面上の縁からの距離は |det J| / |J t| (t は縁の接線方向) なので、その逆数を掛ける。
+fn warp_edge_margin(position: vec2<f32>, matrix: mat4x4<f32>, motion: u32, amount: f32, limit: f32) -> vec2<f32> {
+    let sample = warp_sample(position, vec2<f32>(0.0), matrix, motion, amount);
+    let half_size = vec2<f32>(f32(u_buffer.u_width), f32(u_buffer.u_height)) * 0.5;
+    let jacobian_x = sample.jacobian_x * half_size;
+    let jacobian_y = sample.jacobian_y * half_size;
+    let determinant = abs(det_2x2(mat2x2<f32>(jacobian_x, jacobian_y)));
+    if !sample.visible || determinant < 1e-20 { return vec2<f32>(limit); }
+    let margin = WARP_EDGE_PIXELS * vec2<f32>(length(jacobian_y), length(jacobian_x)) / determinant;
+    return min(margin, vec2<f32>(limit));
 }
 
-/// 変形後のグリフが画面上で占める範囲を、局所座標の格子を変形して求める。
-fn warped_bounds(matrix: mat4x4<f32>, motion: u32, amount: f32) -> ProjectedBounds {
-    let local_bounds = path_header.bounds;
-    var bounds = ProjectedBounds(vec2<f32>(1e30), vec2<f32>(-1e30));
-    var previous_row: array<vec4<f32>, 13>;
-    var second_row: array<vec4<f32>, 13>;
-    for (var row = 0u; row <= WARP_GRID; row += 1u) {
-        var left = vec4<f32>(0.0);
-        var second_left = vec4<f32>(0.0);
-        for (var column = 0u; column <= WARP_GRID; column += 1u) {
-            let position = mix(local_bounds.xy, local_bounds.zw, vec2<f32>(f32(column), f32(row)) / f32(WARP_GRID));
-            let clip = deformed_clip(position, matrix, motion, amount);
-            let horizontal = select(clip, left, column > 0u);
-            let vertical = select(clip, previous_row[column], row > 0u);
-            bounds = clipped_edge_bounds(clip, horizontal, bounds);
-            bounds = clipped_edge_bounds(clip, vertical, bounds);
-            if column > 1u { bounds = bulged_bounds(second_left, left, clip, bounds); }
-            if row > 1u { bounds = bulged_bounds(second_row[column], previous_row[column], clip, bounds); }
-            second_row[column] = previous_row[column];
-            previous_row[column] = clip;
-            second_left = left;
-            left = clip;
-        }
-    }
-    return bounds;
+/// 変形格子のメッシュの頂点 (セルごとに 2 三角形) に対応する変形前の局所座標。
+fn warp_mesh_local(index: u32, matrix: mat4x4<f32>, motion: u32, amount: f32) -> vec2<f32> {
+    let cell = index / QUAD_VERTICES;
+    let grid = vec2<u32>(cell % WARP_GRID, cell / WARP_GRID) + vec2<u32>(quad_corner(index % QUAD_VERTICES));
+    let bounds = path_header.bounds;
+    let size = max(bounds.zw - bounds.xy, vec2<f32>(1e-6));
+    let position = mix(bounds.xy, bounds.zw, vec2<f32>(grid) / f32(WARP_GRID));
+    let outward = vec2<f32>(select(0.0, -1.0, grid.x == 0u) + select(0.0, 1.0, grid.x == WARP_GRID),
+        select(0.0, -1.0, grid.y == 0u) + select(0.0, 1.0, grid.y == WARP_GRID));
+    if all(outward == vec2<f32>(0.0)) { return position; }
+    // 隣り合うセルの三角形も同じ格子点から同じ値を計算するので、メッシュに隙間はできない。
+    let margin = warp_edge_margin(position, matrix, motion, amount, max(size.x, size.y) / f32(WARP_GRID));
+    return position + outward * margin;
 }
 
 @vertex
 fn vs_windfoil(@builtin(vertex_index) vertex: u32, instances: InstancesInput, @location(14) opacity: f32) -> WindfoilOutput {
-    let corner = vec2<f32>(f32(vertex & 1u), f32(vertex >> 1u));
     var output: WindfoilOutput;
     output.color = vec4<f32>(instances.color.rgb, instances.color.a * opacity);
     let matrix = motion_matrix(instances);
@@ -393,28 +374,29 @@ fn vs_windfoil(@builtin(vertex_index) vertex: u32, instances: InstancesInput, @l
     output.matrix_3 = matrix[3];
     output.motion = motion;
     output.amount = amount;
-    output.warp_stages = 0u;
+    output.warped = 0u;
     output.position = vec4<f32>(2.0, 2.0, 0.0, 1.0);
-    let padding = 2.0 / vec2<f32>(f32(u_buffer.u_width), f32(u_buffer.u_height));
     let warped = needs_warp(motion, amount);
-    // 非線形変形では変形前の平面のホモグラフィを逆写像の初期値に使う。
-    let effective_amount = select(amount, 0.0, warped);
-    let origin = deformed_clip(vec2<f32>(0.0), matrix, motion, effective_amount);
-    let horizontal = deformed_clip(vec2<f32>(1.0, 0.0), matrix, motion, effective_amount) - origin;
-    let vertical = deformed_clip(vec2<f32>(0.0, 1.0), matrix, motion, effective_amount) - origin;
+
+    // 非線形変形は変形格子のメッシュで描き、四角形の頂点は画面外へ潰す。
+    if vertex >= QUAD_VERTICES {
+        if !warped { return output; }
+        let local = warp_mesh_local(vertex - QUAD_VERTICES, matrix, motion, amount);
+        output.warped = 1u;
+        output.local = local;
+        output.position = deformed_clip(local, matrix, motion, amount);
+        return output;
+    }
+    if warped { return output; }
+
+    let corner = quad_corner(vertex);
+    let padding = 2.0 / vec2<f32>(f32(u_buffer.u_width), f32(u_buffer.u_height));
+    let origin = deformed_clip(vec2<f32>(0.0), matrix, motion, amount);
+    let horizontal = deformed_clip(vec2<f32>(1.0, 0.0), matrix, motion, amount) - origin;
+    let vertical = deformed_clip(vec2<f32>(0.0, 1.0), matrix, motion, amount) - origin;
     output.inverse_0 = cross(vertical.xyw, origin.xyw);
     output.inverse_1 = cross(origin.xyw, horizontal.xyw);
     output.inverse_2 = cross(horizontal.xyw, vertical.xyw);
-
-    if warped {
-        output.warp_stages = warp_stage_count(motion, amount);
-        let bounds = warped_bounds(matrix, motion, amount);
-        let lower = max(bounds.lower - padding, vec2<f32>(-1.0) - padding);
-        let upper = min(bounds.upper + padding, vec2<f32>(1.0) + padding);
-        if any(upper < lower) { return output; }
-        output.position = vec4<f32>(mix(lower, upper, corner), 0.0, 1.0);
-        return output;
-    }
 
     let determinant = dot(horizontal.xyw, output.inverse_0);
     if abs(determinant) <= 1e-12 { return output; }
@@ -476,20 +458,18 @@ fn newton_step(position: vec2<f32>, target_ndc: vec2<f32>, matrix: mat4x4<f32>, 
 }
 
 /// ピクセルを変形前の局所座標へ戻して被覆率を求める。
-/// 逆写像が求まらないピクセルは折り返し等で対応が曖昧なため塗らない。
-fn warped_winding(input: WindfoilOutput, target_ndc: vec2<f32>, guess: vec2<f32>) -> f32 {
+/// メッシュで補間した局所座標は折れ線近似の誤差しか含まないので、少ない Newton 法の反復で収束する。
+/// 逆写像が求まらないピクセルは対応が曖昧なため塗らない。
+fn warped_winding(input: WindfoilOutput, target_ndc: vec2<f32>) -> f32 {
     let matrix = mat4x4<f32>(input.matrix_0, input.matrix_1, input.matrix_2, input.matrix_3);
     let bounds = path_header.bounds;
     let size = max(bounds.zw - bounds.xy, vec2<f32>(1e-6));
-    let max_step = max(size.x, size.y) * 0.5;
-    let center = (bounds.xy + bounds.zw) * 0.5;
-    var position = select(center, clamp(guess, bounds.xy - size, bounds.zw + size), all(guess == guess));
-    for (var stage = 1u; stage <= input.warp_stages; stage += 1u) {
-        let amount = input.amount * f32(stage) / f32(input.warp_stages);
-        position = newton_step(position, target_ndc, matrix, input.motion, amount, max_step);
-        position = newton_step(position, target_ndc, matrix, input.motion, amount, max_step);
+    // 1 回の移動をセル 1 つ分に抑え、折り返しで重なった別の層の解へ飛ばないようにする。
+    let max_step = max(size.x, size.y) / f32(WARP_GRID);
+    var position = input.local;
+    for (var step = 0u; step < WARP_NEWTON_STEPS; step += 1u) {
+        position = newton_step(position, target_ndc, matrix, input.motion, input.amount, max_step);
     }
-    position = newton_step(position, target_ndc, matrix, input.motion, input.amount, max_step);
     let sample = warp_sample(position, target_ndc, matrix, input.motion, input.amount);
     let jacobian_det = det_2x2(mat2x2<f32>(sample.jacobian_x, sample.jacobian_y));
     let dimensions = vec2<f32>(f32(u_buffer.u_width), f32(u_buffer.u_height));
@@ -637,17 +617,19 @@ fn homography_footprint(input: WindfoilOutput, normalized: vec2<f32>, local: vec
 fn windfoil_color(input: WindfoilOutput, even_odd: bool) -> vec4<f32> {
     let dimensions = vec2<f32>(f32(u_buffer.u_width), f32(u_buffer.u_height));
     let normalized = input.position.xy / dimensions * vec2<f32>(2.0, -2.0) + vec2<f32>(-1.0, 1.0);
-    let local_homogeneous = homography_local(input, normalized);
-    let denominator = select(1.0, local_homogeneous.z, local_homogeneous.z != 0.0);
-    let local = local_homogeneous.xy / denominator;
     var winding = 0.0;
-    if input.warp_stages != 0u {
-        winding = warped_winding(input, normalized, local);
-    } else if u_buffer.u_antialiasing == 0u {
-        winding = winding_sample(local);
+    if input.warped != 0u {
+        winding = warped_winding(input, normalized);
     } else {
-        let footprint = homography_footprint(input, normalized, local, denominator);
-        winding = winding_integral(footprint.xy, footprint.zw);
+        let local_homogeneous = homography_local(input, normalized);
+        let denominator = select(1.0, local_homogeneous.z, local_homogeneous.z != 0.0);
+        let local = local_homogeneous.xy / denominator;
+        if u_buffer.u_antialiasing == 0u {
+            winding = winding_sample(local);
+        } else {
+            let footprint = homography_footprint(input, normalized, local, denominator);
+            winding = winding_integral(footprint.xy, footprint.zw);
+        }
     }
     let magnitude = abs(winding);
     let parity = magnitude - 2.0 * floor(magnitude * 0.5);

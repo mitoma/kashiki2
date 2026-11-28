@@ -61,4 +61,8 @@ impl GlyphInstances {
     pub fn to_wgpu_buffer(&self) -> &wgpu::Buffer {
         self.instances.to_wgpu_buffer()
     }
+
+    pub fn may_warp(&self) -> bool {
+        self.instances.may_warp()
+    }
 }

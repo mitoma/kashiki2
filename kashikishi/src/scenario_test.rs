@@ -6,7 +6,7 @@ use std::{
 
 use clap::Args as ClapArgs;
 use font_collector::{FontCollector, FontRepository};
-use font_rasterizer::{context::WindowSize, rasterizer_pipeline::Quarity};
+use font_rasterizer::{context::WindowSize, gpu_timer::GpuPass, rasterizer_pipeline::Quarity};
 use stroke_parser::Action;
 use thiserror::Error;
 use ui_support::{
@@ -333,7 +333,7 @@ fn save_frame_stats(dir: &Path, snapshot: &Snapshot) -> Result<(), ScenarioError
     use std::io::Write;
 
     let stats = &snapshot.frame_stats;
-    let line = format!(
+    let mut line = format!(
         "{}\tframe={}\tfps={:.1}\tavg_ms={:.2}\tmax_ms={:.2}\tsamples={}",
         snapshot.name,
         snapshot.frame,
@@ -342,6 +342,19 @@ fn save_frame_stats(dir: &Path, snapshot: &Snapshot) -> Result<(), ScenarioError
         stats.max.as_secs_f64() * 1000.0,
         stats.frames
     );
+    if let Some(gpu) = &stats.gpu_average {
+        line.push_str(&format!(
+            "\tgpu_ms={:.3}",
+            gpu.total().as_secs_f64() * 1000.0
+        ));
+        for pass in GpuPass::ALL {
+            line.push_str(&format!(
+                "\tgpu_{}_ms={:.3}",
+                pass.name(),
+                gpu.get(pass).as_secs_f64() * 1000.0
+            ));
+        }
+    }
     eprintln!("{line}");
     let path = dir.join(PERFORMANCE_LOG);
     std::fs::OpenOptions::new()

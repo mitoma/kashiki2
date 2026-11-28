@@ -6,6 +6,7 @@ use font_rasterizer::{
     color_theme::ColorTheme,
     context::{StateContext, WindowSize},
     glyph_vertex_buffer::{Direction, GlyphVertexBuffer},
+    gpu_timer::{GpuPassTimes, GpuTimer},
     rasterizer_pipeline::{Buffers, Quarity, RasterizerPipeline},
     svg::SvgVertexBuffer,
     vector_vertex_buffer::VectorVertexBuffer,
@@ -279,6 +280,8 @@ pub(crate) struct RenderState {
     render_target: RenderTarget,
 
     rasterizer_pipeline: RasterizerPipeline,
+    /// ヘッドレス実行で TIMESTAMP_QUERY が使えるときだけ Some
+    gpu_timer: Option<GpuTimer>,
     glyph_vertex_buffer: GlyphVertexBuffer,
     svg_vertex_buffer: SvgVertexBuffer,
 
@@ -343,10 +346,17 @@ impl RenderState {
             .await
             .unwrap();
 
+        // ヘッドレス実行ではパスごとの GPU 時間を測るため、対応していればタイムスタンプクエリを有効にする
+        let required_features =
+            if matches!(render_target_request, RenderTargetRequest::Image { .. }) {
+                adapter.features() & wgpu::Features::TIMESTAMP_QUERY
+            } else {
+                wgpu::Features::empty()
+            };
         let (device, queue) = adapter
             .request_device(&wgpu::DeviceDescriptor {
                 label: None,
-                required_features: wgpu::Features::empty(),
+                required_features,
                 required_limits: wgpu::Limits::default(),
                 // memory_hints とか今後の新しい機能はまぁデフォルトで行きましょう。
                 ..Default::default()
@@ -447,6 +457,7 @@ impl RenderState {
             color_theme.background().into()
         };
         let outline_fill_rule = editor_settings.outline_fill_rule();
+        let gpu_timer = GpuTimer::new(&device, &queue);
         let rasterizer_pipeline = RasterizerPipeline::new(
             &device,
             initial_pipeline_size.0,
@@ -515,6 +526,7 @@ impl RenderState {
             render_target,
 
             rasterizer_pipeline,
+            gpu_timer,
 
             glyph_vertex_buffer,
             svg_vertex_buffer,
@@ -795,11 +807,15 @@ impl RenderState {
             ),
             &buffers,
             screen_view,
+            self.gpu_timer.as_ref(),
         );
 
         record_start_of_phase("render 5: submit");
 
         self.render_target.pre_submit(&mut encoder, &self.context);
+        if let Some(timer) = &self.gpu_timer {
+            timer.resolve(&mut encoder);
+        }
 
         let submission_index = self.context.queue().submit(Some(encoder.finish()));
 
@@ -812,6 +828,11 @@ impl RenderState {
 
     pub(crate) fn shutdown(&mut self) {
         self.simple_state_callback.shutdown(&self.context);
+    }
+
+    /// 直前の `async_render` のパスごとの GPU 時間。計測できないときは None
+    pub(crate) fn gpu_pass_times(&self) -> Option<GpuPassTimes> {
+        self.gpu_timer.as_ref()?.read(self.context.device())
     }
 
     pub(crate) fn snapshot_text(&self) -> Option<String> {

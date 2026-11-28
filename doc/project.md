@@ -100,7 +100,7 @@ Measure-Command { mise exec -- cargo test --all --no-run *> $env:TEMP\kashikishi
 
 E2E テストは `kashikishi/e2e/scenarios/*.jsonl` を再生し、`kashikishi/e2e/snapshots/<シナリオ名>/` の期待値と比べます。
 テキストは完全一致、画像は許容誤差付きで比べ、不一致の画像は `target/tmp/e2e/` に `*.diff.png` を出力します。
-各スナップショット直前 30 フレームの実時間（FPS・平均・最大）は `performance.log` に追記され、標準エラーにも出力されます。実行マシンで大きく変わるため比較対象にはしません。`cargo test -p kashikishi --test e2e_scenarios -- --ignored --nocapture` で実行するとシナリオごとに表示されます。
+各スナップショット直前 30 フレームの実時間（FPS・平均・最大）は `performance.log` に追記され、標準エラーにも出力されます。GPU がタイムスタンプクエリに対応していれば、レンダーパスごとの GPU 時間の平均（`gpu_paths_ms` など）も記録します。実行マシンで大きく変わるため比較対象にはしません。`cargo test -p kashikishi --test e2e_scenarios -- --ignored --nocapture` で実行するとシナリオごとに表示されます。
 GPU が必要なため通常の `cargo test` では実行されません。
 
 ```powershell
@@ -129,8 +129,8 @@ mise r demo        # 紹介シナリオをウィンドウで再生する
 
 描画は **Windfoil** に統一しています。有向二次ベジェ曲線を storage buffer に格納し、
 水平バンドと解析的な曲線積分で被覆率を計算します。距離依存の変形は compute による曲線の事前投影を使わず、
-fragment shader でピクセルを変形前の局所座標へ逆写像（Newton 法）してから同じバンド積分を行います。
-逆写像が一意に定まらない折り返し部分は描画されません。
+グリフを 12×12 の変形格子メッシュとして描き、fragment shader で補間された局所座標を Newton 法で補正してから同じバンド積分を行います。
+写像が折り返す部分は重なった層をそれぞれ描画します。
 通常画面とモーダルは同じ render pass と resolve で合成します。
 通常モデルを奥から手前へ描画した後、モーダルを追加順に重ねます。
 モーダルの Surface はテーマ背景色・不透明度 90% とし、専用テクスチャや背景ぼかしは使用しません。

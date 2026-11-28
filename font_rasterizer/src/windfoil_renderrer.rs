@@ -3,12 +3,24 @@ use std::fs;
 use wgpu::util::DeviceExt;
 
 use crate::{
-    debug_mode::DEBUG_FLAGS, overlap_bind_group::OverlapBindGroup, rasterizer_pipeline::Buffers,
-    screen_bind_group::ScreenBindGroup, screen_texture::ScreenTexture,
-    screen_vertex_buffer::ScreenVertexBuffer, vector_instances::InstanceRaw, windfoil,
+    debug_mode::DEBUG_FLAGS,
+    gpu_timer::{GpuPass, GpuTimer},
+    overlap_bind_group::OverlapBindGroup,
+    rasterizer_pipeline::Buffers,
+    screen_bind_group::ScreenBindGroup,
+    screen_texture::ScreenTexture,
+    screen_vertex_buffer::ScreenVertexBuffer,
+    vector_instances::InstanceRaw,
+    windfoil,
 };
 
 use crate::rasterizer_renderrer::OutlineFillRule;
+
+/// 射影変換で描くグリフの外接四角形の頂点数。windfoil.wgsl の QUAD_VERTICES と一致させる。
+const QUAD_VERTICES: u32 = 6;
+/// 非線形変形を描く変形格子の分割数。windfoil.wgsl の WARP_GRID と一致させる。
+const WARP_GRID: u32 = 12;
+const WARP_MESH_VERTICES: u32 = WARP_GRID * WARP_GRID * QUAD_VERTICES;
 
 pub struct RasterizerRenderrer {
     device: wgpu::Device,
@@ -88,7 +100,7 @@ impl RasterizerRenderrer {
                 compilation_options: Default::default(),
             }),
             primitive: wgpu::PrimitiveState {
-                topology: wgpu::PrimitiveTopology::TriangleStrip,
+                topology: wgpu::PrimitiveTopology::TriangleList,
                 cull_mode: None,
                 ..Default::default()
             },
@@ -179,7 +191,7 @@ impl RasterizerRenderrer {
         buffers: Buffers,
         target_view: &wgpu::TextureView,
     ) {
-        self.render_many(encoder, &[buffers], target_view);
+        self.render_many(encoder, &[buffers], target_view, None);
     }
 
     pub(crate) fn render_many(
@@ -187,6 +199,7 @@ impl RasterizerRenderrer {
         encoder: &mut wgpu::CommandEncoder,
         buffers: &[Buffers],
         target_view: &wgpu::TextureView,
+        gpu_timer: Option<&GpuTimer>,
     ) {
         let mut draws = Vec::new();
         for (batch_index, buffers) in buffers.iter().enumerate() {
@@ -197,6 +210,7 @@ impl RasterizerRenderrer {
                             paths,
                             instance.to_wgpu_buffer(),
                             instance.len() as u32,
+                            instance.may_warp(),
                             batch_index,
                         ));
                     }
@@ -212,6 +226,7 @@ impl RasterizerRenderrer {
                             paths,
                             instance.to_wgpu_buffer(),
                             instance.len() as u32,
+                            instance.may_warp(),
                             batch_index,
                         ));
                     }
@@ -240,7 +255,7 @@ impl RasterizerRenderrer {
                     depth_slice: None,
                 })],
                 depth_stencil_attachment: None,
-                timestamp_writes: None,
+                timestamp_writes: gpu_timer.map(|timer| timer.pass_writes(GpuPass::WindfoilPaths)),
                 occlusion_query_set: None,
                 multiview_mask: None,
             });
@@ -250,7 +265,7 @@ impl RasterizerRenderrer {
                 pass.set_vertex_buffer(1, self.opaque_opacity_buffer.slice(..));
             }
             let mut last_batch_index = None;
-            for (paths, source, count, batch_index) in &draws {
+            for (paths, source, count, may_warp, batch_index) in &draws {
                 pass.set_bind_group(1, *paths, &[]);
                 pass.set_vertex_buffer(0, source.slice(..));
                 if let Some(buffer) = &opacity_buffer
@@ -261,7 +276,10 @@ impl RasterizerRenderrer {
                     pass.set_vertex_buffer(1, buffer.slice(offset..offset + size));
                     last_batch_index = Some(*batch_index);
                 }
-                pass.draw(0..4, 0..*count);
+                pass.draw(0..QUAD_VERTICES, 0..*count);
+                if *may_warp {
+                    pass.draw(QUAD_VERTICES..QUAD_VERTICES + WARP_MESH_VERTICES, 0..*count);
+                }
             }
         }
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -276,7 +294,7 @@ impl RasterizerRenderrer {
                 depth_slice: None,
             })],
             depth_stencil_attachment: None,
-            timestamp_writes: None,
+            timestamp_writes: gpu_timer.map(|timer| timer.pass_writes(GpuPass::WindfoilResolve)),
             occlusion_query_set: None,
             multiview_mask: None,
         });

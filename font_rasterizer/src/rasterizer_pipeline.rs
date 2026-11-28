@@ -5,6 +5,7 @@ use crate::{
     background_bind_group::BackgroundImageBindGroup,
     glyph_instances::GlyphInstances,
     glyph_vertex_buffer::GlyphVertexBuffer,
+    gpu_timer::{GpuPass, GpuTimer},
     rasterizer_renderrer::{OutlineFillRule, RasterizerRenderrer},
     screen_bind_group::ScreenBindGroup,
     screen_texture::{BackgroundImageTexture, ScreenTexture},
@@ -275,6 +276,7 @@ impl RasterizerPipeline {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn run_all_stage(
         &mut self,
         encoder: &mut wgpu::CommandEncoder,
@@ -283,13 +285,18 @@ impl RasterizerPipeline {
         view_proj: ([[f32; 4]; 4], [[f32; 4]; 4]),
         buffers: &[Buffers],
         screen_view: wgpu::TextureView,
+        gpu_timer: Option<&GpuTimer>,
     ) {
         self.rasterizer_renderrer.prepare(device, queue, view_proj);
-        self.rasterizer_renderrer
-            .render_many(encoder, buffers, &self.outline_texture.view);
+        self.rasterizer_renderrer.render_many(
+            encoder,
+            buffers,
+            &self.outline_texture.view,
+            gpu_timer,
+        );
 
-        self.screen_background_image_stage(encoder, device, &screen_view);
-        self.screen_stage(encoder, device, screen_view);
+        self.screen_background_image_stage(encoder, device, &screen_view, gpu_timer);
+        self.screen_stage(encoder, device, screen_view, gpu_timer);
     }
 
     pub(crate) fn screen_stage(
@@ -297,6 +304,7 @@ impl RasterizerPipeline {
         encoder: &mut wgpu::CommandEncoder,
         device: &wgpu::Device,
         screen_view: wgpu::TextureView,
+        gpu_timer: Option<&GpuTimer>,
     ) {
         let screen_bind_group = &self
             .screen_bind_group
@@ -314,7 +322,7 @@ impl RasterizerPipeline {
                     depth_slice: None,
                 })],
                 depth_stencil_attachment: None,
-                timestamp_writes: None,
+                timestamp_writes: gpu_timer.map(|timer| timer.pass_writes(GpuPass::Composite)),
                 occlusion_query_set: None,
                 multiview_mask: None,
             });
@@ -335,6 +343,7 @@ impl RasterizerPipeline {
         encoder: &mut wgpu::CommandEncoder,
         device: &wgpu::Device,
         screen_view: &wgpu::TextureView,
+        gpu_timer: Option<&GpuTimer>,
     ) {
         let mut screen_render_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("Screen Background Render Pass"),
@@ -348,7 +357,7 @@ impl RasterizerPipeline {
                 depth_slice: None,
             })],
             depth_stencil_attachment: None,
-            timestamp_writes: None,
+            timestamp_writes: gpu_timer.map(|timer| timer.pass_writes(GpuPass::Background)),
             occlusion_query_set: None,
             multiview_mask: None,
         });

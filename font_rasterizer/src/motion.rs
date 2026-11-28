@@ -86,6 +86,17 @@ impl MotionFlags {
         MotionFlagsBuilder::default()
     }
 
+    /// 局所座標に対して非線形な変形になりうるか。windfoil.wgsl の `needs_warp` から変形量の判定を除いたもの。
+    pub fn may_warp(&self) -> bool {
+        let distance = (self.0 >> 23) & 0b111;
+        if distance == 0 {
+            return false;
+        }
+        // X または Y の距離だけを使う平行移動はアフィン写像になる
+        let affine = (distance == 0b100 || distance == 0b010) && (self.0 >> 6) & 0x3ff == 0;
+        !affine
+    }
+
     pub fn random_motion() -> MotionFlags {
         let mut rng = crate::random::rng();
 

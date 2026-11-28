@@ -211,6 +211,8 @@ pub struct VectorInstances<T> {
     buffer: wgpu::Buffer,
     updated: bool,
     monotonic_key: usize,
+    /// バッファに書き込んだインスタンスに、非線形な変形になりうるモーションが含まれるか
+    may_warp: bool,
 }
 
 impl<T> VectorInstances<T>
@@ -234,6 +236,7 @@ where
             buffer,
             updated: false,
             monotonic_key: 0,
+            may_warp: false,
         }
     }
 
@@ -284,6 +287,7 @@ where
     pub fn update_buffer(&mut self, device: &wgpu::Device, queue: &wgpu::Queue) {
         if self.updated {
             let value_raws: Vec<InstanceRaw> = self.values.values().map(|v| v.as_raw()).collect();
+            self.may_warp = self.values.values().any(|v| v.motion.may_warp());
 
             // バッファサイズが既存のバッファを上回る場合はバッファを作り直す。
             let buffer_size = (self.values.len() as u64 / DEFAULT_BUFFER_UNIT) + 1;
@@ -307,5 +311,10 @@ where
 
     pub fn to_wgpu_buffer(&self) -> &wgpu::Buffer {
         &self.buffer
+    }
+
+    /// 非線形な変形を変形格子のメッシュで描く必要があるか
+    pub fn may_warp(&self) -> bool {
+        self.may_warp
     }
 }
