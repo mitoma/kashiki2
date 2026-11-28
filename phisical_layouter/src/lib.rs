@@ -689,8 +689,12 @@ impl<'a> PhysicalLayoutCalculator<'a> {
         let char_len = text.chars().count();
         let mut break_before_chars = vec![false; char_len + 1];
         let segmenter = LineSegmenter::new_auto(LineBreakOptions::default());
+        // 改行位置はバイト位置の昇順で返るので、前回の位置からの差分だけ数えて長い行でも O(n) に保つ
+        let mut char_idx = 0;
+        let mut prev_byte_idx = 0;
         for byte_idx in segmenter.segment_str(text) {
-            let char_idx = text[..byte_idx].chars().count();
+            char_idx += text[prev_byte_idx..byte_idx].chars().count();
+            prev_byte_idx = byte_idx;
             if char_idx <= char_len {
                 break_before_chars[char_idx] = true;
             }
