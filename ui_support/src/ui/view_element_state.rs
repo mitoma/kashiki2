@@ -537,7 +537,7 @@ impl CharStates {
 
     pub(crate) fn set_motion_and_color(&mut self, text_context: &TextContext) {
         if text_context.psychedelic {
-            let mut rng = rand::rng();
+            let mut rng = font_rasterizer::random::rng();
             for (c, i) in self.chars.iter_mut() {
                 if let Some(instance) = self.instances.get_mut(&(*c).into()) {
                     instance.motion = MotionFlags::random_motion();

@@ -333,20 +333,34 @@ fn clipped_edge_bounds(first: vec4<f32>, last: vec4<f32>, previous: ProjectedBou
     return bounds;
 }
 
-fn ndc_distance(first: vec4<f32>, last: vec4<f32>) -> f32 {
-    if first.w <= 0.0 || last.w <= 0.0 { return 0.0; }
-    return length(first.xy / first.w - last.xy / last.w);
+/// 連続する 3 格子点の間で曲線が膨らむ分を、その 3 点の周りだけに余白として加える。
+/// 中央の点が両端を結ぶ弦から離れている距離を膨らみの目安にする。滑らかな曲線なら 1 区間での膨らみはその 1/4 程度なので、余白は十分に大きい。
+/// 直線は透視投影しても直線なので、カメラに近く格子辺が長く写るだけでは余白は増えない。
+/// 余白を全体に加えると、画面外へ大きく写る点のずれで矩形が画面全体へ広がるため局所に留める。
+fn bulged_bounds(first: vec4<f32>, middle: vec4<f32>, last: vec4<f32>, previous: ProjectedBounds) -> ProjectedBounds {
+    if first.w <= 0.0 || middle.w <= 0.0 || last.w <= 0.0 { return previous; }
+    let start = first.xy / first.w;
+    let center = middle.xy / middle.w;
+    let end = last.xy / last.w;
+    let offset = center - start;
+    let chord = end - start;
+    let chord_length = length(chord);
+    let deviation = select(length(offset), abs(chord.x * offset.y - chord.y * offset.x) / chord_length, chord_length >= 1e-12);
+    var bounds = previous;
+    bounds.lower = min(bounds.lower, min(min(start, center), end) - deviation);
+    bounds.upper = max(bounds.upper, max(max(start, center), end) + deviation);
+    return bounds;
 }
 
 /// 変形後のグリフが画面上で占める範囲を、局所座標の格子を変形して求める。
-/// 格子の間で曲線が膨らむ分は、最長の格子辺の半分を余白として加えて吸収する。
 fn warped_bounds(matrix: mat4x4<f32>, motion: u32, amount: f32) -> ProjectedBounds {
     let local_bounds = path_header.bounds;
     var bounds = ProjectedBounds(vec2<f32>(1e30), vec2<f32>(-1e30));
     var previous_row: array<vec4<f32>, 13>;
-    var longest = 0.0;
+    var second_row: array<vec4<f32>, 13>;
     for (var row = 0u; row <= WARP_GRID; row += 1u) {
         var left = vec4<f32>(0.0);
+        var second_left = vec4<f32>(0.0);
         for (var column = 0u; column <= WARP_GRID; column += 1u) {
             let position = mix(local_bounds.xy, local_bounds.zw, vec2<f32>(f32(column), f32(row)) / f32(WARP_GRID));
             let clip = deformed_clip(position, matrix, motion, amount);
@@ -354,13 +368,14 @@ fn warped_bounds(matrix: mat4x4<f32>, motion: u32, amount: f32) -> ProjectedBoun
             let vertical = select(clip, previous_row[column], row > 0u);
             bounds = clipped_edge_bounds(clip, horizontal, bounds);
             bounds = clipped_edge_bounds(clip, vertical, bounds);
-            longest = max(longest, max(ndc_distance(clip, horizontal), ndc_distance(clip, vertical)));
+            if column > 1u { bounds = bulged_bounds(second_left, left, clip, bounds); }
+            if row > 1u { bounds = bulged_bounds(second_row[column], previous_row[column], clip, bounds); }
+            second_row[column] = previous_row[column];
             previous_row[column] = clip;
+            second_left = left;
             left = clip;
         }
     }
-    bounds.lower -= vec2<f32>(longest * 0.5);
-    bounds.upper += vec2<f32>(longest * 0.5);
     return bounds;
 }
 

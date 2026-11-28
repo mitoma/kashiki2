@@ -96,9 +96,11 @@ Measure-Command { mise exec -- cargo test --all --no-run *> $env:TEMP\kashikishi
 - `action_recorder:wait` は固定時計で指定したミリ秒だけ待ちます。アニメーションが落ち着くよう、スナップショットの前に入れます
 - シナリオの末尾に `system:exit` がなければ自動で追加します
 - 日付の挿入やクリップボードなど、環境に依存する操作はシナリオで使わないでください
+- psychedelic などの演出が使う乱数 (`font_rasterizer::random::rng`) は、ヘッドレス実行では固定シードになるので、シナリオで使っても毎回同じ結果になります
 
 E2E テストは `kashikishi/e2e/scenarios/*.jsonl` を再生し、`kashikishi/e2e/snapshots/<シナリオ名>/` の期待値と比べます。
 テキストは完全一致、画像は許容誤差付きで比べ、不一致の画像は `target/tmp/e2e/` に `*.diff.png` を出力します。
+各スナップショット直前 30 フレームの実時間（FPS・平均・最大）は `performance.log` に追記され、標準エラーにも出力されます。実行マシンで大きく変わるため比較対象にはしません。`cargo test -p kashikishi --test e2e_scenarios -- --ignored --nocapture` で実行するとシナリオごとに表示されます。
 GPU が必要なため通常の `cargo test` では実行されません。
 
 ```powershell

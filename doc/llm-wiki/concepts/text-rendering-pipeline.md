@@ -51,6 +51,7 @@ related_pages:
 - `font_rasterizer` は GPU ベースのフォント描画を担当する中核クレートである
 - 描画は Windfoil に統一し、有向二次ベジェ曲線の解析的な積分から被覆率を求める
 - 距離依存モーションは compute の事前投影を持たず、fragment shader でピクセルを変形前の局所座標へ Newton 法で逆写像してからバンド積分する。写像が折り返す領域は塗らない
+- 距離依存モーションの描画矩形は変形した格子から求め、格子間の膨らみは連続 3 点の弦からのずれをその 3 点の周りだけに余白として足す。全体に一律の余白を足すと、カメラ近くで画面外に大きく写る格子辺の長さで矩形が画面全体へ広がり、ズーム時に全画素で Newton 法が走る（psychedelic のズームで約 49→2.5 ms/frame）
 - グリフには char 対応、glyph id、direction、width の軸があり、縦横レイアウトや幅解決と接続する
 - `RasterizerPipeline` は Windfoil の描画・resolve を実行する `RasterizerRenderrer` と、screen/background/shader-art の最終表示段を束ねる
 - `Quarity` は oversampling と GPU 上限考慮を持つ解像度ポリシーである

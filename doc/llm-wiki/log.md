@@ -1,4 +1,10 @@
 # Log
+## [2026-11-28] perf | Windfoil の変形グリフ矩形がズーム時に画面全体へ広がる問題を修正
+
+- `warped_bounds` の余白を「最長の格子辺の半分を全体に加える」から「連続 3 格子点の弦からのずれをその 3 点の周りにだけ加える」に変更
+- psychedelic でズームした状態では約 30 個の変形グリフが全画面の矩形になり、全画素で Newton 法と積分が走っていた (49 ms → 2〜3 ms/frame)
+- headless 実行でスナップショット直前 30 フレームの実時間を `performance.log` に記録する。比較対象にはしない
+- 演出用の乱数を `font_rasterizer::random::rng` に集約し、headless 実行では固定シードにした。psychedelic を使う `windfoil_test` シナリオもスナップショット比較できる
 ## [2026-11-28] perf | Windfoil の距離依存変形を fragment 逆写像に置換
 
 - compute の曲線事前投影 (`project_curves` / `projected_curves.rs`) と全曲線を走査する `projected_integral` を削除

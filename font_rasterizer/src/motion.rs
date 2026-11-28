@@ -87,7 +87,7 @@ impl MotionFlags {
     }
 
     pub fn random_motion() -> MotionFlags {
-        let mut rng = rand::rng();
+        let mut rng = crate::random::rng();
 
         let func_type = match rng.random_range(0..=11) {
             0 => EasingFuncType::Liner,
