@@ -9,9 +9,6 @@ struct Header {
     band_height: f32,
     inverse_height: f32,
     padding: u32,
-    raw_start: u32,
-    raw_count: u32,
-    raw_padding: [u32; 2],
 }
 
 fn bands(pieces: &[Curve]) -> (Header, Vec<Curve>, Vec<[u32; 2]>) {
@@ -71,9 +68,6 @@ fn bands(pieces: &[Curve]) -> (Header, Vec<Curve>, Vec<[u32; 2]>) {
             band_height,
             inverse_height,
             padding: 0,
-            raw_start: 0,
-            raw_count: 0,
-            raw_padding: [0; 2],
         },
         atlas,
         rows,
@@ -85,7 +79,7 @@ pub(crate) fn layout(device: &wgpu::Device) -> wgpu::BindGroupLayout {
         label: Some("Windfoil paths layout"),
         entries: &std::array::from_fn::<_, 3, _>(|binding| wgpu::BindGroupLayoutEntry {
             binding: binding as u32,
-            visibility: wgpu::ShaderStages::VERTEX_FRAGMENT | wgpu::ShaderStages::COMPUTE,
+            visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
             ty: wgpu::BindingType::Buffer {
                 ty: if binding == 2 {
                     wgpu::BufferBindingType::Uniform
@@ -108,10 +102,7 @@ pub(crate) fn upload(
     for curve in raw {
         curve.monotone(&mut pieces);
     }
-    let (mut header, mut atlas, rows) = bands(&pieces);
-    header.raw_start = atlas.len() as u32;
-    header.raw_count = raw.len() as u32;
-    atlas.extend_from_slice(raw);
+    let (header, mut atlas, rows) = bands(&pieces);
     if atlas.is_empty() {
         atlas.push(Curve {
             start: [0.0; 2],

@@ -6,7 +6,7 @@ use std::{
 
 use clap::Args as ClapArgs;
 use font_collector::{FontCollector, FontRepository};
-use font_rasterizer::{context::WindowSize, rasterizer_pipeline::Quarity};
+use font_rasterizer::{context::WindowSize, gpu_timer::GpuPass, rasterizer_pipeline::Quarity};
 use stroke_parser::Action;
 use thiserror::Error;
 use ui_support::{
@@ -25,6 +25,7 @@ use crate::{EMOJI_FONT_DATA, FONT_DATA, KashikishiCallback, kashikishi_config::K
 const EXIT_SCENARIO_ERROR: u8 = 1;
 const EXIT_TIMEOUT: u8 = 2;
 const EXIT_PANIC: u8 = 3;
+const PERFORMANCE_LOG: &str = "performance.log";
 
 #[derive(ClapArgs, Debug, Clone)]
 pub struct TestArgs {
@@ -324,7 +325,47 @@ fn save_snapshot(dir: &Path, snapshot: &Snapshot) -> Result<(), ScenarioError> {
         snapshot.name,
         snapshot.frame
     );
-    Ok(())
+    save_frame_stats(dir, snapshot)
+}
+
+/// フレーム時間は実行マシンで大きく変わるため、比較対象外の `performance.log` に追記するだけにする
+fn save_frame_stats(dir: &Path, snapshot: &Snapshot) -> Result<(), ScenarioError> {
+    use std::io::Write;
+
+    let stats = &snapshot.frame_stats;
+    let mut line = format!(
+        "{}\tframe={}\tfps={:.1}\tavg_ms={:.2}\tmax_ms={:.2}\tsamples={}",
+        snapshot.name,
+        snapshot.frame,
+        stats.fps(),
+        stats.average.as_secs_f64() * 1000.0,
+        stats.max.as_secs_f64() * 1000.0,
+        stats.frames
+    );
+    if let Some(gpu) = &stats.gpu_average {
+        line.push_str(&format!(
+            "\tgpu_ms={:.3}",
+            gpu.total().as_secs_f64() * 1000.0
+        ));
+        for pass in GpuPass::ALL {
+            line.push_str(&format!(
+                "\tgpu_{}_ms={:.3}",
+                pass.name(),
+                gpu.get(pass).as_secs_f64() * 1000.0
+            ));
+        }
+    }
+    eprintln!("{line}");
+    let path = dir.join(PERFORMANCE_LOG);
+    std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&path)
+        .and_then(|mut file| writeln!(file, "{line}"))
+        .map_err(|err| ScenarioError::SaveSnapshot {
+            path,
+            message: err.to_string(),
+        })
 }
 
 #[cfg(test)]

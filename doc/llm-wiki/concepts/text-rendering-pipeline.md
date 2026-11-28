@@ -50,8 +50,10 @@ related_pages:
 
 - `font_rasterizer` は GPU ベースのフォント描画を担当する中核クレートである
 - 描画は Windfoil に統一し、有向二次ベジェ曲線の解析的な積分から被覆率を求める
+- 距離依存モーションは compute の事前投影を持たず、グリフ矩形を 12×12 の変形格子メッシュとして描く。fragment shader はメッシュで補間された変形前の局所座標から Newton 法を 2 回だけ行ってバンド積分する。1 回の移動はセル 1 つ分に制限し、折り返しで重なった別の層の解へ飛ばないようにする。写像が折り返す領域は重なった層をそれぞれ描く
+- メッシュ外周の頂点は、その点のピクセル単位ヤコビアンから画面上で 2 画素ぶん外へ広げ、縁の積分の範囲を確保する。隣り合う三角形は同じ格子点から同じ値を計算するので隙間はできない。変形しうるモーションを含むインスタンスバッファだけ (`MotionFlags::may_warp`) メッシュ描画を追加発行する。以前の外接矩形方式は、カメラ近くで矩形が画面全体へ広がりやすく全画素で Newton 法が走っていた
 - グリフには char 対応、glyph id、direction、width の軸があり、縦横レイアウトや幅解決と接続する
-- `RasterizerPipeline` は Windfoil の曲線投影・描画・resolve を実行する `RasterizerRenderrer` と、screen/background/shader-art の最終表示段を束ねる
+- `RasterizerPipeline` は Windfoil の描画・resolve を実行する `RasterizerRenderrer` と、screen/background/shader-art の最終表示段を束ねる
 - `Quarity` は oversampling と GPU 上限考慮を持つ解像度ポリシーである
 - `VectorVertexBuilder` は move/line/quad/cubic/close を CPU 側の三角形列へ変換する。キャッシュ形式を維持し、その輪郭辺から Windfoil 用の曲線を復元する
 - `StraightenOutlineBuilder` は glyph のアウトラインをサブパス単位で蓄積し、ほぼ直線の quad / line の連続を 1 本の line に簡約してから `VectorVertexBuilder` へ渡す

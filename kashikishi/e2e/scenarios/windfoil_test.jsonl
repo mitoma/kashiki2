@@ -1,0 +1,9 @@
+{"Command":["action_recorder","wait",{"Integer":1500}]}
+{"Command":["world","toggle-psychedelic","None"]}
+{"Command":["action_recorder","wait",{"Integer":1500}]}
+{"Command":["action_recorder","snapshot",{"String":"01_start"}]}
+{"Command":["world","forward","None"]}
+{"Command":["world","forward","None"]}
+{"Command":["action_recorder","wait",{"Integer":1500}]}
+{"Command":["action_recorder","snapshot",{"String":"02_zoomed"}]}
+{"Command":["system","exit","None"]}

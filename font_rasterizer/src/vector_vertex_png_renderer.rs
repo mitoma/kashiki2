@@ -66,7 +66,6 @@ pub async fn render_vector_vertex_to_png_async(
         options,
         attributes,
         Mat4::IDENTITY,
-        true,
         1.0,
     )
     .await
@@ -78,7 +77,6 @@ async fn render_with_transform(
     options: VectorVertexPngRendererOptions,
     attributes: InstanceAttributes,
     view_proj: Mat4,
-    preproject_curves: bool,
     opacity: f32,
 ) -> Result<(), FontRasterizerError> {
     // headless 描画は既存の GPU 回帰テストと同じ条件に揃え、Windows では DX12 を使用する。
@@ -144,14 +142,13 @@ async fn render_with_transform(
     vector_instances.push(attributes);
     vector_instances.update_buffer(&device, &queue);
 
-    let mut rasterizer = RasterizerRenderrer::new_with_curve_projection(
+    let mut rasterizer = RasterizerRenderrer::new(
         &device,
         options.width,
         options.height,
         wgpu::TextureFormat::Rgba8UnormSrgb,
         options.enable_antialiasing,
         options.outline_fill_rule,
-        preproject_curves,
     );
 
     rasterizer.prepare(
@@ -311,26 +308,7 @@ mod tests {
         attributes: InstanceAttributes,
         view: Mat4,
     ) -> image::RgbaImage {
-        render_configured(builder, rule, antialiasing, attributes, view, true)
-    }
-
-    fn render_configured(
-        builder: VectorVertexBuilder,
-        rule: OutlineFillRule,
-        antialiasing: bool,
-        attributes: InstanceAttributes,
-        view: Mat4,
-        preproject_curves: bool,
-    ) -> image::RgbaImage {
-        render_with_opacity(
-            builder,
-            rule,
-            antialiasing,
-            attributes,
-            view,
-            preproject_curves,
-            1.0,
-        )
+        render_with_opacity(builder, rule, antialiasing, attributes, view, 1.0)
     }
 
     fn render_with_opacity(
@@ -339,7 +317,6 @@ mod tests {
         antialiasing: bool,
         attributes: InstanceAttributes,
         view: Mat4,
-        preproject_curves: bool,
         opacity: f32,
     ) -> image::RgbaImage {
         static NEXT_IMAGE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
@@ -361,7 +338,6 @@ mod tests {
             },
             attributes,
             view,
-            preproject_curves,
             opacity,
         ))
         .unwrap();
@@ -415,50 +391,163 @@ mod tests {
         }
     }
 
+    /// シェーダーの距離依存モーションを CPU で再現する。duration が 0 のため easing は 1 になる。
+    fn deform_point(
+        [x, y]: [f32; 2],
+        detail: &MotionDetail,
+        target: &MotionTarget,
+        gain: f32,
+    ) -> [f32; 2] {
+        let mut amount = gain;
+        if detail.contains(MotionDetail::USE_X_DISTANCE) {
+            amount *= x;
+        }
+        if detail.contains(MotionDetail::USE_Y_DISTANCE) {
+            amount *= y;
+        }
+        if detail.contains(MotionDetail::USE_XY_DISTANCE) {
+            amount *= (x * x + y * y).sqrt();
+        }
+        let sign = |plus: MotionTarget, minus: MotionTarget| {
+            f32::from(u8::from(target.contains(plus))) - f32::from(u8::from(target.contains(minus)))
+        };
+        let mut moved = Vec3::new(
+            x * (1.0 + sign(MotionTarget::STRETCH_X_PLUS, MotionTarget::STRETCH_X_MINUS) * amount)
+                + sign(MotionTarget::MOVE_X_PLUS, MotionTarget::MOVE_X_MINUS) * amount,
+            y * (1.0 + sign(MotionTarget::STRETCH_Y_PLUS, MotionTarget::STRETCH_Y_MINUS) * amount)
+                + sign(MotionTarget::MOVE_Y_PLUS, MotionTarget::MOVE_Y_MINUS) * amount,
+            sign(MotionTarget::MOVE_Z_PLUS, MotionTarget::MOVE_Z_MINUS) * amount,
+        );
+        let axis = Vec3::new(
+            sign(MotionTarget::ROTATE_X_PLUS, MotionTarget::ROTATE_X_MINUS),
+            sign(MotionTarget::ROTATE_Y_PLUS, MotionTarget::ROTATE_Y_MINUS),
+            sign(MotionTarget::ROTATE_Z_PLUS, MotionTarget::ROTATE_Z_MINUS),
+        );
+        if axis != Vec3::ZERO {
+            moved = glam::Quat::from_axis_angle(axis.normalize(), amount * std::f32::consts::TAU)
+                * moved;
+        }
+        [moved.x, moved.y]
+    }
+
     #[test]
     #[ignore = "requires a WebGPU adapter"]
-    fn windfoil_preprojection_matches_direct_deformation() {
+    fn windfoil_deformation_matches_cpu_warped_outline() {
         use crate::motion::EasingFuncType;
-        for detail in [
-            MotionDetail::USE_X_DISTANCE,
-            MotionDetail::USE_Y_DISTANCE,
-            MotionDetail::USE_XY_DISTANCE,
-        ] {
-            let detail_bits = detail.bits();
+        // (始点, [(制御点, 終点)]) の閉路。
+        type Contour = ([f32; 2], [[[f32; 2]; 2]; 4]);
+        let contours: [Contour; 2] = [
+            (
+                [-0.5, -0.5],
+                [
+                    [[0.0, -0.7], [0.5, -0.5]],
+                    [[0.7, 0.0], [0.5, 0.5]],
+                    [[0.0, 0.3], [-0.5, 0.5]],
+                    [[-0.3, 0.0], [-0.5, -0.5]],
+                ],
+            ),
+            (
+                [-0.2, -0.2],
+                [
+                    [[-0.2, 0.0], [-0.2, 0.2]],
+                    [[0.0, 0.2], [0.2, 0.2]],
+                    [[0.2, 0.0], [0.2, -0.2]],
+                    [[0.0, -0.2], [-0.2, -0.2]],
+                ],
+            ),
+        ];
+        let cases = [
+            (
+                MotionDetail::USE_X_DISTANCE,
+                MotionTarget::STRETCH_X_PLUS,
+                0.3,
+            ),
+            (
+                MotionDetail::USE_XY_DISTANCE,
+                MotionTarget::ROTATE_Z_PLUS,
+                0.3,
+            ),
+            (MotionDetail::USE_Y_DISTANCE, MotionTarget::MOVE_X_PLUS, 0.5),
+            (
+                MotionDetail::USE_XY_DISTANCE,
+                MotionTarget::MOVE_Y_PLUS | MotionTarget::STRETCH_X_PLUS,
+                0.2,
+            ),
+            // 回転角が x に比例するため、gain を上げると下端付近で写像が折り返す。
+            (
+                MotionDetail::USE_X_DISTANCE,
+                MotionTarget::STRETCH_Y_MINUS | MotionTarget::ROTATE_Z_MINUS,
+                0.15,
+            ),
+            (
+                MotionDetail::USE_XY_DISTANCE,
+                MotionTarget::ROTATE_X_PLUS,
+                0.05,
+            ),
+        ];
+        // ROTATE_X が作る z を [0, 1] のクリップ範囲に収める。
+        let view = Mat4::from_translation(Vec3::new(0.0, 0.0, 0.5));
+        for (detail, target, gain) in cases {
             let attributes = InstanceAttributes {
                 position: Vec3::ZERO,
                 start_time: 0,
                 motion: MotionFlags::new(
                     MotionType::EaseInOut(EasingFuncType::Sin, false),
-                    detail,
-                    MotionTarget::ROTATE_Z_PLUS
-                        | MotionTarget::STRETCH_X_PLUS
-                        | MotionTarget::MOVE_Y_PLUS,
+                    MotionDetail::from_bits_retain(detail.bits()),
+                    MotionTarget::from_bits_retain(target.bits()),
                     CameraDetail::empty(),
                 ),
-                gain: 0.2,
+                gain,
                 duration: web_time::Duration::ZERO,
-                color: [0.25, 0.5, 0.75],
+                color: [1.0; 3],
                 ..Default::default()
             };
-            for rule in [OutlineFillRule::NonZero, OutlineFillRule::EvenOdd] {
-                let shape = || {
-                    let mut builder = VectorVertexBuilder::new();
-                    builder.move_to(-0.5, -0.5);
-                    builder.quad_to(0.7, -0.3, 0.5, 0.5);
-                    builder.quad_to(-0.7, 0.3, -0.5, -0.5);
-                    builder.close();
-                    builder
-                };
-                let reference =
-                    render_configured(shape(), rule, true, attributes, Mat4::IDENTITY, false);
-                let projected =
-                    render_configured(shape(), rule, true, attributes, Mat4::IDENTITY, true);
-                assert!(projected.pixels().any(|pixel| pixel[3] != 0));
-                for (expected, actual) in reference.pixels().zip(projected.pixels()) {
-                    assert!(expected[3].abs_diff(actual[3]) <= 1, "detail={detail_bits}");
+            let mut original = VectorVertexBuilder::new();
+            let mut reference = VectorVertexBuilder::new();
+            for (start, pieces) in contours {
+                original.move_to(start[0], start[1]);
+                let first = deform_point(start, &detail, &target, gain);
+                reference.move_to(first[0], first[1]);
+                let mut previous = start;
+                for [control, end] in pieces {
+                    original.quad_to(control[0], control[1], end[0], end[1]);
+                    for step in 1..=64 {
+                        let t = step as f32 / 64.0;
+                        let point = std::array::from_fn(|axis| {
+                            (1.0 - t) * (1.0 - t) * previous[axis]
+                                + 2.0 * (1.0 - t) * t * control[axis]
+                                + t * t * end[axis]
+                        });
+                        let [x, y] = deform_point(point, &detail, &target, gain);
+                        reference.line_to(x, y);
+                    }
+                    previous = end;
                 }
+                original.close();
+                reference.close();
             }
+            let label = format!("detail={}, target={}", detail.bits(), target.bits());
+            let still = InstanceAttributes {
+                motion: MotionFlags::ZERO_MOTION,
+                gain: 0.0,
+                ..attributes
+            };
+            let expected = render(reference, OutlineFillRule::NonZero, true, still, view);
+            let actual = render(original, OutlineFillRule::NonZero, true, attributes, view);
+            let mut total = 0u32;
+            let mut maximum = 0u8;
+            for (expected, actual) in expected.pixels().zip(actual.pixels()) {
+                let difference = expected[3].abs_diff(actual[3]);
+                total += u32::from(difference);
+                maximum = maximum.max(difference);
+            }
+            let mean = total as f32 / (64.0 * 64.0);
+            println!("{label}: mean={mean}, max={maximum}");
+            assert!(actual.pixels().any(|pixel| pixel[3] == 255), "{label}");
+            assert!(
+                mean < 1.0 && maximum <= 96,
+                "{label}: mean={mean}, max={maximum}"
+            );
         }
     }
 
@@ -587,7 +676,6 @@ mod tests {
                 true,
                 attributes,
                 Mat4::IDENTITY,
-                true,
                 opacity,
             );
             let alpha = image.get_pixel(32, 32)[3];

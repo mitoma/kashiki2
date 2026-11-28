@@ -211,6 +211,8 @@ pub struct VectorInstances<T> {
     buffer: wgpu::Buffer,
     updated: bool,
     monotonic_key: usize,
+    /// バッファに書き込んだインスタンスに、非線形な変形になりうるモーションが含まれるか
+    may_warp: bool,
 }
 
 impl<T> VectorInstances<T>
@@ -224,9 +226,7 @@ where
         let buffer = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some(&format!("Instances Buffer. key:{}", key)),
             size: std::mem::size_of::<InstanceRaw>() as u64 * buffer_size * DEFAULT_BUFFER_UNIT,
-            usage: wgpu::BufferUsages::VERTEX
-                | wgpu::BufferUsages::STORAGE
-                | wgpu::BufferUsages::COPY_DST,
+            usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
         Self {
@@ -236,6 +236,7 @@ where
             buffer,
             updated: false,
             monotonic_key: 0,
+            may_warp: false,
         }
     }
 
@@ -254,12 +255,6 @@ where
 
     pub fn is_empty(&self) -> bool {
         self.values.is_empty()
-    }
-
-    pub(crate) fn needs_curve_projection(&self) -> bool {
-        self.values.values().any(|attributes| {
-            u32::from(attributes.motion) & (7 << 23) != 0 && attributes.gain != 0.0
-        })
     }
 
     pub fn push(&mut self, instance: InstanceAttributes) {
@@ -292,6 +287,7 @@ where
     pub fn update_buffer(&mut self, device: &wgpu::Device, queue: &wgpu::Queue) {
         if self.updated {
             let value_raws: Vec<InstanceRaw> = self.values.values().map(|v| v.as_raw()).collect();
+            self.may_warp = self.values.values().any(|v| v.motion.may_warp());
 
             // バッファサイズが既存のバッファを上回る場合はバッファを作り直す。
             let buffer_size = (self.values.len() as u64 / DEFAULT_BUFFER_UNIT) + 1;
@@ -303,9 +299,7 @@ where
                     size: std::mem::size_of::<InstanceRaw>() as u64
                         * buffer_size
                         * DEFAULT_BUFFER_UNIT,
-                    usage: wgpu::BufferUsages::VERTEX
-                        | wgpu::BufferUsages::STORAGE
-                        | wgpu::BufferUsages::COPY_DST,
+                    usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
                     mapped_at_creation: false,
                 });
             }
@@ -317,5 +311,10 @@ where
 
     pub fn to_wgpu_buffer(&self) -> &wgpu::Buffer {
         &self.buffer
+    }
+
+    /// 非線形な変形を変形格子のメッシュで描く必要があるか
+    pub fn may_warp(&self) -> bool {
+        self.may_warp
     }
 }

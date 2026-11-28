@@ -62,7 +62,7 @@ impl GlyphInstances {
         self.instances.to_wgpu_buffer()
     }
 
-    pub(crate) fn needs_curve_projection(&self) -> bool {
-        self.instances.needs_curve_projection()
+    pub fn may_warp(&self) -> bool {
+        self.instances.may_warp()
     }
 }

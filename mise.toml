@@ -122,7 +122,7 @@ env = { E2E_HEADED = "1", E2E_SELECT = "1" }
 
 [tasks.e2e-update-select]
 description = "Select kashikishi E2E scenarios interactively and update their expected snapshots"
-run = "{{vars.cargo}} test -p kashikishi --test e2e_scenarios -- --ignored"
+run = "{{vars.cargo}} test -p kashikishi --test e2e_scenarios -- --ignored --nocapture"
 env = { UPDATE_SNAPSHOTS = "1", E2E_SELECT = "1" }
 
 [tasks.demo]

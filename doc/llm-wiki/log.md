@@ -1,4 +1,25 @@
 # Log
+## [2026-11-28] perf | Windfoil の非線形変形を変形格子メッシュで描画
+
+- 距離依存モーションのグリフを外接矩形 1 枚ではなく 12×12 の変形格子メッシュ (TriangleList) で描き、fragment の Newton 法を補間済み局所座標から 2 回だけ行う
+- 変形量の継続法と外接矩形計算 (`warped_bounds` / `bulged_bounds`) を削除。折り返し部分は塗らずに捨てる代わりに重なった層を両方描く
+- `windfoil_test` の GPU paths パス: 01_start 1.32 → 0.72 ms、02_zoomed 0.92 → 0.40 ms
+## [2026-11-28] feat | headless 実行で GPU パスごとの時間を記録
+
+- `TIMESTAMP_QUERY` が使える場合、`gpu_timer::GpuTimer` で paths / resolve / background / composite の各パスの GPU 時間を測り、`performance.log` に `gpu_*_ms` として残す
+## [2026-11-28] perf | Windfoil の変形グリフ矩形がズーム時に画面全体へ広がる問題を修正
+
+- `warped_bounds` の余白を「最長の格子辺の半分を全体に加える」から「連続 3 格子点の弦からのずれをその 3 点の周りにだけ加える」に変更
+- psychedelic でズームした状態では約 30 個の変形グリフが全画面の矩形になり、全画素で Newton 法と積分が走っていた (49 ms → 2〜3 ms/frame)
+- headless 実行でスナップショット直前 30 フレームの実時間を `performance.log` に記録する。比較対象にはしない
+- 演出用の乱数を `font_rasterizer::random::rng` に集約し、headless 実行では固定シードにした。psychedelic を使う `windfoil_test` シナリオもスナップショット比較できる
+## [2026-11-28] perf | Windfoil の距離依存変形を fragment 逆写像に置換
+
+- compute の曲線事前投影 (`project_curves` / `projected_curves.rs`) と全曲線を走査する `projected_integral` を削除
+- fragment で Newton 法 (変形量の継続法つき) によりピクセルを変形前の局所座標へ戻し、通常のバンド積分を再利用
+- 真横に近い視点ではピクセル四隅の逆射影の外接矩形を積分範囲にし、極細グリフの塗り漏れを防ぐ
+- naga の HLSL 出力で構造体内 `mat2x2` が壊れるため、ヤコビ行列は列ベクトル 2 つで保持する
+
 ## [2026-11-07] fix | Card surface inset を border SVG に一致
 
 - `border_top_left.svg` の 9-unit viewBox から inner corner radius 4/9、border edge inset 17/18 を導出

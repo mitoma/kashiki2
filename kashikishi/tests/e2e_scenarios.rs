@@ -6,6 +6,7 @@
 //! `UPDATE_SNAPSHOTS=1` を指定すると期待値を更新する。
 //! `E2E_HEADED=1`（`mise r e2e-headed`）を指定すると、各シナリオをウィンドウで再生するだけで比較はしない。
 //! `E2E_SELECT=1`（`mise r e2e-select` など）を指定すると、実行するシナリオをターミナルで選択できる。
+//! 各スナップショット直前のフレーム時間は `performance.log` に記録されるが、マシン依存なので比較しない。
 
 use std::{
     collections::BTreeSet,
@@ -239,6 +240,12 @@ fn e2e_scenarios() {
         // ウィンドウでの再生は目視確認用なので、スナップショットを撮らず比較もしない
         if headed {
             continue;
+        }
+        // フレーム時間はマシン依存なので比較せず、`--nocapture` で確認できるよう表示だけする
+        if let Ok(performance) = std::fs::read_to_string(actual_dir.join("performance.log")) {
+            for line in performance.lines() {
+                println!("[{name}] {line}");
+            }
         }
         if update {
             if let Err(err) = update_snapshots(&expected_dir, &actual_dir) {

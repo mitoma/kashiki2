@@ -1,7 +1,13 @@
-use font_rasterizer::time::{ClockMode, increment_fixed_clock, set_clock_mode};
+use std::collections::VecDeque;
+
+use font_rasterizer::{
+    gpu_timer::GpuPassTimes,
+    random::set_random_seed,
+    time::{ClockMode, increment_fixed_clock, set_clock_mode},
+};
 use image::{ImageBuffer, Rgba};
 use stroke_parser::Action;
-use web_time::Duration;
+use web_time::{Duration, Instant};
 
 use crate::{
     Flags, InputResult, RenderTargetResponse, SimpleStateSupport,
@@ -23,6 +29,64 @@ pub struct Snapshot {
     pub frame: u32,
     pub image: ImageBuffer<Rgba<u8>, Vec<u8>>,
     pub text: Option<String>,
+    /// スナップショット直前の数フレームの実時間。マシン依存なので期待値との比較には使わない
+    pub frame_stats: FrameStats,
+}
+
+const HEADLESS_RANDOM_SEED: u64 = 0x6b61_7368_696b_6931;
+
+/// 集計するフレーム数。シナリオの wait で状態が落ち着いた後の負荷を見るため、直前だけを使う
+const FRAME_STATS_WINDOW: usize = 30;
+
+/// 1 フレームの action 処理・update・描画・画像の読み戻しにかかった実時間の集計。
+/// 読み戻しで GPU の完了を待つため、GPU の処理時間も含む。
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct FrameStats {
+    pub frames: usize,
+    pub average: Duration,
+    pub max: Duration,
+    /// レンダーパスごとの GPU 時間の平均。タイムスタンプクエリが使えない環境では None
+    pub gpu_average: Option<GpuPassTimes>,
+}
+
+struct FrameSample {
+    duration: Duration,
+    gpu: Option<GpuPassTimes>,
+}
+
+impl FrameStats {
+    fn from_samples(samples: &VecDeque<FrameSample>) -> Self {
+        let count = samples.len() as u32;
+        let total: Duration = samples.iter().map(|sample| sample.duration).sum();
+        let gpu_average = samples
+            .iter()
+            .map(|sample| sample.gpu)
+            .collect::<Option<Vec<_>>>()
+            .filter(|gpu| !gpu.is_empty())
+            .map(|gpu| {
+                let mut average = GpuPassTimes::default();
+                for (index, slot) in average.0.iter_mut().enumerate() {
+                    let sum: Duration = gpu.iter().map(|times| times.0[index]).sum();
+                    *slot = sum / count;
+                }
+                average
+            });
+        Self {
+            frames: samples.len(),
+            average: total.checked_div(count).unwrap_or_default(),
+            max: samples
+                .iter()
+                .map(|sample| sample.duration)
+                .max()
+                .unwrap_or_default(),
+            gpu_average,
+        }
+    }
+
+    pub fn fps(&self) -> f64 {
+        let seconds = self.average.as_secs_f64();
+        if seconds > 0.0 { 1.0 / seconds } else { 0.0 }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -50,6 +114,8 @@ where
     F: FnMut(Snapshot),
 {
     set_clock_mode(ClockMode::Fixed);
+    // psychedelic などの演出もスナップショットで比較できるよう、乱数を毎回同じ系列にする
+    set_random_seed(Some(HEADLESS_RANDOM_SEED));
 
     let mut state = RenderState::new(
         RenderTargetRequest::Image {
@@ -70,7 +136,9 @@ where
     let mut result = HeadlessExit::Timeout {
         frames: options.max_frames,
     };
+    let mut frame_samples = VecDeque::with_capacity(FRAME_STATS_WINDOW);
     for frame in 0..options.max_frames {
+        let frame_start = Instant::now();
         let mut requests = FrameRequests::default();
         while let Ok(action) = state.action_queue_receiver.try_recv() {
             process_action(&mut state, action, &mut requests);
@@ -81,12 +149,22 @@ where
             Ok(RenderTargetResponse::Image(image)) => image,
             _ => panic!("image is not found"),
         };
+        if frame_samples.len() == FRAME_STATS_WINDOW {
+            frame_samples.pop_front();
+        }
+        let duration = frame_start.elapsed();
+        frame_samples.push_back(FrameSample {
+            duration,
+            gpu: state.gpu_pass_times(),
+        });
+        let frame_stats = FrameStats::from_samples(&frame_samples);
         for name in requests.snapshots.drain(..) {
             on_snapshot(Snapshot {
                 name,
                 frame,
                 image: image.clone(),
                 text: state.snapshot_text(),
+                frame_stats,
             });
         }
         increment_fixed_clock(options.frame_gain);
