@@ -2,13 +2,8 @@ use std::{collections::BTreeMap, fmt::Debug};
 
 use crate::{errors::FontRasterizerError, vector_vertex::VectorVertex};
 
-struct BufferIndex {
-    paths: wgpu::BindGroup,
-    curve_count: u32,
-}
-
 pub struct VectorVertexBuffer<T> {
-    buffer_index: BTreeMap<T, BufferIndex>,
+    buffer_index: BTreeMap<T, wgpu::BindGroup>,
 }
 
 impl<T> Default for VectorVertexBuffer<T>
@@ -34,9 +29,8 @@ where
         self.buffer_index.contains_key(key)
     }
 
-    pub(crate) fn windfoil_draw_info(&self, key: &T) -> Option<(&wgpu::BindGroup, u32)> {
-        let index = self.buffer_index.get(key)?;
-        Some((&index.paths, index.curve_count))
+    pub(crate) fn windfoil_draw_info(&self, key: &T) -> Option<&wgpu::BindGroup> {
+        self.buffer_index.get(key)
     }
 
     pub fn append(
@@ -46,15 +40,8 @@ where
         key: T,
         glyph_data: VectorVertex,
     ) -> Result<(), FontRasterizerError> {
-        let curves = glyph_data.curves();
-        let paths = crate::windfoil::upload(device, &curves)?;
-        self.buffer_index.insert(
-            key,
-            BufferIndex {
-                paths,
-                curve_count: curves.len() as u32,
-            },
-        );
+        let paths = crate::windfoil::upload(device, &glyph_data.curves())?;
+        self.buffer_index.insert(key, paths);
         Ok(())
     }
 }

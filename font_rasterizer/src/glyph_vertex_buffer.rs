@@ -58,7 +58,7 @@ impl GlyphVertexBuffer {
         &self,
         c: &char,
         direction: &Direction,
-    ) -> Option<(&wgpu::BindGroup, u32)> {
+    ) -> Option<&wgpu::BindGroup> {
         if *direction == Direction::Vertical
             && let Some(info) = self
                 .vector_vertex_buffer

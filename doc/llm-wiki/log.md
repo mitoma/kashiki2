@@ -1,4 +1,11 @@
 # Log
+## [2026-11-28] perf | Windfoil の距離依存変形を fragment 逆写像に置換
+
+- compute の曲線事前投影 (`project_curves` / `projected_curves.rs`) と全曲線を走査する `projected_integral` を削除
+- fragment で Newton 法 (変形量の継続法つき) によりピクセルを変形前の局所座標へ戻し、通常のバンド積分を再利用
+- 真横に近い視点ではピクセル四隅の逆射影の外接矩形を積分範囲にし、極細グリフの塗り漏れを防ぐ
+- naga の HLSL 出力で構造体内 `mat2x2` が壊れるため、ヤコビ行列は列ベクトル 2 つで保持する
+
 ## [2026-11-07] fix | Card surface inset を border SVG に一致
 
 - `border_top_left.svg` の 9-unit viewBox から inner corner radius 4/9、border edge inset 17/18 を導出

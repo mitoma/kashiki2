@@ -99,31 +99,6 @@ fn easing_function(value: f32, easing_type: u32, ease_in: bool, ease_out: bool) 
     }
 }
 
-fn rotate(p: vec3<f32>, angle: f32, axis: vec3<f32>) -> vec3<f32> {
-    let a: vec3<f32> = normalize(axis);
-    let s: f32 = sin(angle);
-    let c: f32 = cos(angle);
-    let r: f32 = 1.0 - c;
-    let m: mat3x3<f32> = mat3x3<f32>(
-        vec3<f32>(
-            a.x * a.x * r + c,
-            a.y * a.x * r + a.z * s,
-            a.z * a.x * r - a.y * s
-        ),
-        vec3<f32>(
-            a.x * a.y * r - a.z * s,
-            a.y * a.y * r + c,
-            a.z * a.y * r + a.x * s
-        ),
-        vec3<f32>(
-            a.x * a.z * r + a.y * s,
-            a.y * a.z * r - a.x * s,
-            a.z * a.z * r + c
-        )
-    );
-    return m * p;
-}
-
 // Vertex shader
 struct Uniforms {
     u_view_proj: mat4x4<f32>,
@@ -149,37 +124,16 @@ struct InstancesInput {
     @location(13) duration: u32,
 };
 
-fn transform_point(
-    position: vec2<f32>,
-    instances: InstancesInput,
-) -> vec4<f32> {
-    let instance_matrix = mat4x4<f32>(
-        instances.model_matrix_0,
-        instances.model_matrix_1,
-        instances.model_matrix_2,
-        instances.model_matrix_3,
-    );
+/// 時間と gain から決まる変形量。距離依存の係数を掛ける前の値を返す。
+fn motion_amount(instances: InstancesInput) -> f32 {
     let motion = instances.motion;
-    let has_motion = bit_check(instances.motion, 31u);
-    let ease_in = bit_check(instances.motion, 30u);
-    let ease_out = bit_check(instances.motion, 29u);
+    let ease_in = bit_check(motion, 30u);
+    let ease_out = bit_check(motion, 29u);
     let is_loop = bit_check(motion, 28u);
-
-    // motion detail
-    var to_current = bit_check(motion, 27u);
+    let to_current = bit_check(motion, 27u);
     let turn_back = bit_check(motion, 26u);
-    let use_x_distance = bit_check(motion, 25u);
-    let use_y_distance = bit_check(motion, 24u);
-    let use_xy_distance = bit_check(motion, 23u);
-
-    let ignore_camera = bit_check(motion, 20u);
-
     let easing_type = bit_range(motion, 19u, 16u);
     let duration = instances.duration;
-    let gain = instances.gain;
-    let x_distance = position.x;
-    let y_distance = position.y;
-    let xy_distance = distance(position, vec2<f32>(0f, 0f));
 
     var v = 0f;
     var easing_position = u_buffer.u_time - instances.start_time;
@@ -205,97 +159,107 @@ fn transform_point(
         v = f32(easing_position) / f32(duration);
     }
 
-    var calced_gain = 0f;
     if to_current {
         // to_current が true の場合は動作が収束の方向に向かう
-        calced_gain = easing_function(1f - v, easing_type, ease_out, ease_in) * gain;
-    } else {
-        calced_gain = easing_function(v, easing_type, ease_in, ease_out) * gain;
+        return easing_function(1f - v, easing_type, ease_out, ease_in) * instances.gain;
     }
+    return easing_function(v, easing_type, ease_in, ease_out) * instances.gain;
+}
 
-    if use_x_distance {
-        calced_gain = calced_gain * x_distance;
-    }
-    if use_y_distance {
-        calced_gain = calced_gain * y_distance;
-    }
-    if use_xy_distance {
-        calced_gain = calced_gain * xy_distance;
-    }
-
-    var x_gain: f32 = 0f;
-    var y_gain: f32 = 0f;
-    var z_gain: f32 = 0f;
-    var x_rotate: f32 = 0f;
-    var y_rotate: f32 = 0f;
-    var z_rotate: f32 = 0f;
-    var strech_x: f32 = 1f;
-    var strech_y: f32 = 1f;
-
-    if bit_check(motion, 0u) {
-        x_gain += calced_gain;
-    }
-    if bit_check(motion, 1u) {
-        x_gain -= calced_gain;
-    }
-    if bit_check(motion, 2u) {
-        y_gain += calced_gain;
-    }
-    if bit_check(motion, 3u) {
-        y_gain -= calced_gain;
-    }
-    if bit_check(motion, 4u) {
-        z_gain += calced_gain;
-    }
-    if bit_check(motion, 5u) {
-        z_gain -= calced_gain;
-    }
-    if bit_check(motion, 6u) {
-        x_rotate = 1.0f;
-    }
-    if bit_check(motion, 7u) {
-        x_rotate = -1.0f;
-    }
-    if bit_check(motion, 8u) {
-        y_rotate = 1.0f;
-    }
-    if bit_check(motion, 9u) {
-        y_rotate = -1.0f;
-    }
-    if bit_check(motion, 10u) {
-        z_rotate = 1.0f;
-    }
-    if bit_check(motion, 11u) {
-        z_rotate = -1.0f;
-    }
-    if bit_check(motion, 12u) {
-        strech_x += calced_gain;
-    }
-    if bit_check(motion, 13u) {
-        strech_x -= calced_gain;
-    }
-    if bit_check(motion, 14u) {
-        strech_y += calced_gain;
-    }
-    if bit_check(motion, 15u) {
-        strech_y -= calced_gain;
-    }
-
-    var moved = vec4<f32>(
-        (position.x * strech_x) + x_gain,
-        (position.y * strech_y) + y_gain,
-        0.0 + z_gain,
-        1.0
+fn motion_matrix(instances: InstancesInput) -> mat4x4<f32> {
+    let instance_matrix = mat4x4<f32>(
+        instances.model_matrix_0,
+        instances.model_matrix_1,
+        instances.model_matrix_2,
+        instances.model_matrix_3,
     );
-
-    if x_rotate != 0f || y_rotate != 0f || z_rotate != 0f {
-        moved = vec4<f32>(rotate(moved.xyz, calced_gain * DOUBLE_PI, vec3<f32>(x_rotate, y_rotate, z_rotate)), 1.0);
+    if bit_check(instances.motion, 20u) {
+        return u_buffer.u_default_view_proj * instance_matrix;
     }
+    return u_buffer.u_view_proj * instance_matrix;
+}
 
-    if ignore_camera {
-        return u_buffer.u_default_view_proj * instance_matrix * moved;
+/// 距離依存の係数と、その局所座標による偏微分を (値, d/dx, d/dy) で返す。
+fn distance_factor(position: vec2<f32>, motion: u32) -> vec3<f32> {
+    var factor = vec3<f32>(1.0, 0.0, 0.0);
+    if bit_check(motion, 25u) {
+        factor = vec3<f32>(factor.x * position.x, factor.y * position.x + factor.x, factor.z * position.x);
     }
-    return u_buffer.u_view_proj * instance_matrix * moved;
+    if bit_check(motion, 24u) {
+        factor = vec3<f32>(factor.x * position.y, factor.y * position.y, factor.z * position.y + factor.x);
+    }
+    if bit_check(motion, 23u) {
+        let radius = length(position);
+        let gradient = select(vec2<f32>(0.0), position / radius, radius > 0.0);
+        factor = vec3<f32>(factor.x * radius, factor.y * radius + factor.x * gradient.x,
+            factor.z * radius + factor.x * gradient.y);
+    }
+    return factor;
+}
+
+fn signed_flag(motion: u32, plus: u32) -> f32 {
+    return f32(bit_check(motion, plus)) - f32(bit_check(motion, plus + 1u));
+}
+
+/// 同じ軸に正負両方の回転が指定された場合は負方向を優先する。
+fn rotation_sign(motion: u32, plus: u32) -> f32 {
+    if bit_check(motion, plus + 1u) { return -1.0; }
+    return f32(bit_check(motion, plus));
+}
+
+fn rotation_axis(motion: u32) -> vec3<f32> {
+    return vec3<f32>(rotation_sign(motion, 6u), rotation_sign(motion, 8u), rotation_sign(motion, 10u));
+}
+
+fn rodrigues(value: vec3<f32>, axis: vec3<f32>, sine: f32, cosine: f32) -> vec3<f32> {
+    return value * cosine + cross(axis, value) * sine + axis * dot(axis, value) * (1.0 - cosine);
+}
+
+/// モーション適用後のモデル座標と、その局所座標による偏微分。
+struct Deformed {
+    point: vec3<f32>,
+    dx: vec3<f32>,
+    dy: vec3<f32>,
+};
+
+fn deform(position: vec2<f32>, motion: u32, amount: f32) -> Deformed {
+    let factor = distance_factor(position, motion) * amount;
+    let gain = factor.x;
+    let translation = vec3<f32>(signed_flag(motion, 0u), signed_flag(motion, 2u), signed_flag(motion, 4u));
+    let stretch = vec2<f32>(signed_flag(motion, 12u), signed_flag(motion, 14u));
+    var result: Deformed;
+    result.point = vec3<f32>(position * (1.0 + stretch * gain), 0.0) + translation * gain;
+    result.dx = vec3<f32>(1.0 + stretch.x * (gain + factor.y * position.x),
+        stretch.y * factor.y * position.y, 0.0) + translation * factor.y;
+    result.dy = vec3<f32>(stretch.x * factor.z * position.x,
+        1.0 + stretch.y * (gain + factor.z * position.y), 0.0) + translation * factor.z;
+    let axis = rotation_axis(motion);
+    if any(axis != vec3<f32>(0.0)) {
+        let unit = normalize(axis);
+        let angle = gain * DOUBLE_PI;
+        let sine = sin(angle);
+        let cosine = cos(angle);
+        let point = result.point;
+        // 回転角も位置に依存するため、回転方向の接ベクトルを連鎖律で加える。
+        let tangent = -point * sine + cross(unit, point) * cosine + unit * dot(unit, point) * sine;
+        result.point = rodrigues(point, unit, sine, cosine);
+        result.dx = rodrigues(result.dx, unit, sine, cosine) + tangent * (DOUBLE_PI * factor.y);
+        result.dy = rodrigues(result.dy, unit, sine, cosine) + tangent * (DOUBLE_PI * factor.z);
+    }
+    return result;
+}
+
+fn deformed_clip(position: vec2<f32>, matrix: mat4x4<f32>, motion: u32, amount: f32) -> vec4<f32> {
+    return matrix * vec4<f32>(deform(position, motion, amount).point, 1.0);
+}
+
+/// 局所座標に対して非線形な変形かどうか。
+/// X または Y の距離だけを使う平行移動はアフィン写像なので、ホモグラフィで厳密に描ける。
+fn needs_warp(motion: u32, amount: f32) -> bool {
+    let distance = bit_range(motion, 25u, 23u);
+    if distance == 0u || amount == 0.0 { return false; }
+    let affine = (distance == 4u || distance == 2u) && bit_range(motion, 15u, 6u) == 0u;
+    return !affine;
 }
 
 struct WindfoilHeader {
@@ -304,61 +268,44 @@ struct WindfoilHeader {
     band_height: f32,
     inverse_height: f32,
     padding: u32,
-    raw_start: u32,
-    raw_count: u32,
-    raw_padding: vec2<u32>,
 };
 
 @group(1) @binding(0) var<storage, read> path_points: array<vec2<f32>>;
 @group(1) @binding(1) var<storage, read> path_rows: array<vec2<u32>>;
 @group(1) @binding(2) var<uniform> path_header: WindfoilHeader;
 
-@group(2) @binding(0) var<storage, read> instance_words: array<u32>;
-@group(2) @binding(1) var<storage, read> projected_points: array<vec4<f32>>;
-@group(2) @binding(2) var<uniform> projection_settings: vec4<u32>;
-@group(2) @binding(3) var<storage, read_write> projected_points_out: array<vec4<f32>>;
-
 struct WindfoilOutput {
     @builtin(position) position: vec4<f32>,
-    @location(0) local_position: vec2<f32>,
-    @location(1) color: vec4<f32>,
-    @location(2) @interpolate(flat) matrix_0: vec4<f32>,
-    @location(3) @interpolate(flat) matrix_1: vec4<f32>,
-    @location(4) @interpolate(flat) matrix_2: vec4<f32>,
-    @location(5) @interpolate(flat) matrix_3: vec4<f32>,
-    @location(6) @interpolate(flat) motion: u32,
-    @location(7) @interpolate(flat) start_time: u32,
-    @location(8) @interpolate(flat) gain: f32,
-    @location(9) @interpolate(flat) duration: u32,
-    @location(10) @interpolate(flat) projected: u32,
-    @location(11) @interpolate(flat) inverse_0: vec3<f32>,
-    @location(12) @interpolate(flat) inverse_1: vec3<f32>,
-    @location(13) @interpolate(flat) inverse_2: vec3<f32>,
-    @location(14) @interpolate(flat) instance: u32,
+    @location(0) color: vec4<f32>,
+    @location(1) @interpolate(flat) matrix_0: vec4<f32>,
+    @location(2) @interpolate(flat) matrix_1: vec4<f32>,
+    @location(3) @interpolate(flat) matrix_2: vec4<f32>,
+    @location(4) @interpolate(flat) matrix_3: vec4<f32>,
+    @location(5) @interpolate(flat) motion: u32,
+    @location(6) @interpolate(flat) amount: f32,
+    // 逆写像の継続段数。0 の場合は inverse_* のホモグラフィだけで局所座標へ戻せる。
+    @location(7) @interpolate(flat) warp_stages: u32,
+    @location(8) @interpolate(flat) inverse_0: vec3<f32>,
+    @location(9) @interpolate(flat) inverse_1: vec3<f32>,
+    @location(10) @interpolate(flat) inverse_2: vec3<f32>,
 };
 
-fn project_local(point: vec2<f32>, instances: InstancesInput) -> vec4<f32> {
-    return transform_point(point, instances);
+/// 変形量を 0 から少しずつ増やしながら逆写像を追うための段数。
+/// 1 段あたりの変形が小さいほど Newton 法が別の解へ飛びにくい。
+fn warp_stage_count(motion: u32, amount: f32) -> u32 {
+    let bounds = path_header.bounds;
+    let extent = max(abs(bounds.xy), abs(bounds.zw));
+    var strain = abs(amount);
+    if bit_check(motion, 25u) { strain *= extent.x; }
+    if bit_check(motion, 24u) { strain *= extent.y; }
+    if bit_check(motion, 23u) { strain *= length(extent); }
+    if any(rotation_axis(motion) != vec3<f32>(0.0)) { strain *= DOUBLE_PI; }
+    return clamp(u32(ceil(strain / WARP_STAGE_STRAIN)), 1u, WARP_MAX_STAGES);
 }
 
-fn instance_vector(base: u32) -> vec4<f32> {
-    return bitcast<vec4<f32>>(vec4<u32>(instance_words[base], instance_words[base + 1u],
-        instance_words[base + 2u], instance_words[base + 3u]));
-}
-
-@compute @workgroup_size(64)
-fn project_curves(@builtin(global_invocation_id) invocation: vec3<u32>) {
-    let instance = invocation.y;
-    let point = invocation.x;
-    if instance >= projection_settings.x || point >= path_header.raw_count * 3u { return; }
-    let base = instance * 24u;
-    let attributes = InstancesInput(instance_vector(base), instance_vector(base + 4u),
-        instance_vector(base + 8u), instance_vector(base + 12u), instance_vector(base + 16u),
-        instance_words[base + 20u], instance_words[base + 21u], bitcast<f32>(instance_words[base + 22u]),
-        instance_words[base + 23u]);
-    projected_points_out[instance * path_header.raw_count * 3u + point] =
-        project_local(path_points[path_header.raw_start * 3u + point], attributes);
-}
+const WARP_STAGE_STRAIN: f32 = 0.3;
+const WARP_MAX_STAGES: u32 = 16u;
+const WARP_GRID: u32 = 12u;
 
 struct ProjectedBounds {
     lower: vec2<f32>,
@@ -386,156 +333,163 @@ fn clipped_edge_bounds(first: vec4<f32>, last: vec4<f32>, previous: ProjectedBou
     return bounds;
 }
 
+fn ndc_distance(first: vec4<f32>, last: vec4<f32>) -> f32 {
+    if first.w <= 0.0 || last.w <= 0.0 { return 0.0; }
+    return length(first.xy / first.w - last.xy / last.w);
+}
+
+/// 変形後のグリフが画面上で占める範囲を、局所座標の格子を変形して求める。
+/// 格子の間で曲線が膨らむ分は、最長の格子辺の半分を余白として加えて吸収する。
+fn warped_bounds(matrix: mat4x4<f32>, motion: u32, amount: f32) -> ProjectedBounds {
+    let local_bounds = path_header.bounds;
+    var bounds = ProjectedBounds(vec2<f32>(1e30), vec2<f32>(-1e30));
+    var previous_row: array<vec4<f32>, 13>;
+    var longest = 0.0;
+    for (var row = 0u; row <= WARP_GRID; row += 1u) {
+        var left = vec4<f32>(0.0);
+        for (var column = 0u; column <= WARP_GRID; column += 1u) {
+            let position = mix(local_bounds.xy, local_bounds.zw, vec2<f32>(f32(column), f32(row)) / f32(WARP_GRID));
+            let clip = deformed_clip(position, matrix, motion, amount);
+            let horizontal = select(clip, left, column > 0u);
+            let vertical = select(clip, previous_row[column], row > 0u);
+            bounds = clipped_edge_bounds(clip, horizontal, bounds);
+            bounds = clipped_edge_bounds(clip, vertical, bounds);
+            longest = max(longest, max(ndc_distance(clip, horizontal), ndc_distance(clip, vertical)));
+            previous_row[column] = clip;
+            left = clip;
+        }
+    }
+    bounds.lower -= vec2<f32>(longest * 0.5);
+    bounds.upper += vec2<f32>(longest * 0.5);
+    return bounds;
+}
+
 @vertex
-fn vs_windfoil(@builtin(vertex_index) vertex: u32, @builtin(instance_index) instance: u32, instances: InstancesInput, @location(14) opacity: f32) -> WindfoilOutput {
+fn vs_windfoil(@builtin(vertex_index) vertex: u32, instances: InstancesInput, @location(14) opacity: f32) -> WindfoilOutput {
     let corner = vec2<f32>(f32(vertex & 1u), f32(vertex >> 1u));
     var output: WindfoilOutput;
     output.color = vec4<f32>(instances.color.rgb, instances.color.a * opacity);
-    output.instance = instance;
-    output.matrix_0 = instances.model_matrix_0;
-    output.matrix_1 = instances.model_matrix_1;
-    output.matrix_2 = instances.model_matrix_2;
-    output.matrix_3 = instances.model_matrix_3;
-    output.motion = instances.motion;
-    output.start_time = instances.start_time;
-    output.gain = instances.gain;
-    output.duration = instances.duration;
-    output.projected = select(0u, 1u, (instances.motion & (7u << 23u)) != 0u && instances.gain != 0.0);
+    let matrix = motion_matrix(instances);
+    let motion = instances.motion;
+    let amount = motion_amount(instances);
+    output.matrix_0 = matrix[0];
+    output.matrix_1 = matrix[1];
+    output.matrix_2 = matrix[2];
+    output.matrix_3 = matrix[3];
+    output.motion = motion;
+    output.amount = amount;
+    output.warp_stages = 0u;
     output.position = vec4<f32>(2.0, 2.0, 0.0, 1.0);
-    if output.projected != 0u {
-        var bounds = ProjectedBounds(vec2<f32>(1e30), vec2<f32>(-1e30));
-        for (var index = 0u; index < path_header.raw_count; index += 1u) {
-            let base = (path_header.raw_start + index) * 3u;
-            let start = projected_clip(base, instance, instances);
-            let control = projected_clip(base + 1u, instance, instances);
-            let end = projected_clip(base + 2u, instance, instances);
-            bounds = clipped_edge_bounds(start, control, bounds);
-            bounds = clipped_edge_bounds(control, end, bounds);
-            bounds = clipped_edge_bounds(end, start, bounds);
-        }
-        let padding = 2.0 / vec2<f32>(f32(u_buffer.u_width), f32(u_buffer.u_height));
+    let padding = 2.0 / vec2<f32>(f32(u_buffer.u_width), f32(u_buffer.u_height));
+    let warped = needs_warp(motion, amount);
+    // 非線形変形では変形前の平面のホモグラフィを逆写像の初期値に使う。
+    let effective_amount = select(amount, 0.0, warped);
+    let origin = deformed_clip(vec2<f32>(0.0), matrix, motion, effective_amount);
+    let horizontal = deformed_clip(vec2<f32>(1.0, 0.0), matrix, motion, effective_amount) - origin;
+    let vertical = deformed_clip(vec2<f32>(0.0, 1.0), matrix, motion, effective_amount) - origin;
+    output.inverse_0 = cross(vertical.xyw, origin.xyw);
+    output.inverse_1 = cross(origin.xyw, horizontal.xyw);
+    output.inverse_2 = cross(horizontal.xyw, vertical.xyw);
+
+    if warped {
+        output.warp_stages = warp_stage_count(motion, amount);
+        let bounds = warped_bounds(matrix, motion, amount);
         let lower = max(bounds.lower - padding, vec2<f32>(-1.0) - padding);
         let upper = min(bounds.upper + padding, vec2<f32>(1.0) + padding);
         if any(upper < lower) { return output; }
         output.position = vec4<f32>(mix(lower, upper, corner), 0.0, 1.0);
-        output.local_position = vec2<f32>(0.0);
         return output;
     }
-    let origin = project_local(vec2<f32>(0.0), instances);
-    let horizontal = project_local(vec2<f32>(1.0, 0.0), instances) - origin;
-    let vertical = project_local(vec2<f32>(0.0, 1.0), instances) - origin;
-    output.inverse_0 = cross(vertical.xyw, origin.xyw);
-    output.inverse_1 = cross(origin.xyw, horizontal.xyw);
-    output.inverse_2 = cross(horizontal.xyw, vertical.xyw);
+
     let determinant = dot(horizontal.xyw, output.inverse_0);
-    output.position = vec4<f32>(2.0, 2.0, 0.0, 1.0);
-    output.local_position = vec2<f32>(0.0);
     if abs(determinant) <= 1e-12 { return output; }
 
     let bounds = path_header.bounds;
     let corners = array<vec2<f32>, 4>(bounds.xy, vec2<f32>(bounds.z, bounds.y), bounds.zw, vec2<f32>(bounds.x, bounds.w));
-    var lower = vec2<f32>(1e30);
-    var upper = vec2<f32>(-1e30);
+    var projected = ProjectedBounds(vec2<f32>(1e30), vec2<f32>(-1e30));
     for (var index = 0u; index < 4u; index += 1u) {
         let first = origin + horizontal * corners[index].x + vertical * corners[index].y;
         let last = origin + horizontal * corners[(index + 1u) % 4u].x + vertical * corners[(index + 1u) % 4u].y;
-        if first.w > 0.0 && first.z >= 0.0 && first.z <= first.w {
-            lower = min(lower, first.xy / first.w);
-            upper = max(upper, first.xy / first.w);
-        }
-        let distances_first = vec2<f32>(first.z, first.w - first.z);
-        let distances_last = vec2<f32>(last.z, last.w - last.z);
-        for (var plane = 0u; plane < 2u; plane += 1u) {
-            if (distances_first[plane] < 0.0) == (distances_last[plane] < 0.0) { continue; }
-            let parameter = distances_first[plane] / (distances_first[plane] - distances_last[plane]);
-            let clipped = mix(first, last, parameter);
-            let other_distance = mix(distances_first[1u - plane], distances_last[1u - plane], parameter);
-            if clipped.w > 0.0 && other_distance >= 0.0 {
-                lower = min(lower, clipped.xy / clipped.w);
-                upper = max(upper, clipped.xy / clipped.w);
-            }
-        }
+        projected = clipped_edge_bounds(first, last, projected);
     }
-    if any(upper < lower) { return output; }
-    let padding = 2.0 / vec2<f32>(f32(u_buffer.u_width), f32(u_buffer.u_height));
-    if any(upper - lower < padding) { output.projected = 1u; }
-    lower = max(lower - padding, vec2<f32>(-1.0) - padding);
-    upper = min(upper + padding, vec2<f32>(1.0) + padding);
+    let lower = max(projected.lower - padding, vec2<f32>(-1.0) - padding);
+    let upper = min(projected.upper + padding, vec2<f32>(1.0) + padding);
     if any(upper < lower) { return output; }
     output.position = vec4<f32>(mix(lower, upper, corner), 0.0, 1.0);
     return output;
 }
 
-fn projected_clip(base: u32, instance: u32, instances: InstancesInput) -> vec4<f32> {
-    if projection_settings.z != 0u {
-        return projected_points[instance * path_header.raw_count * 3u + base - path_header.raw_start * 3u];
+/// 逆写像の Newton 法で使う、変形後の NDC と局所座標に対するヤコビ行列。
+struct WarpSample {
+    offset: vec2<f32>,
+    // naga の HLSL 出力では構造体内の mat2x2 が壊れるため列ベクトルで持つ。
+    jacobian_x: vec2<f32>,
+    jacobian_y: vec2<f32>,
+    visible: bool,
+};
+
+fn warp_sample(position: vec2<f32>, target_ndc: vec2<f32>, matrix: mat4x4<f32>, motion: u32, amount: f32) -> WarpSample {
+    let deformed = deform(position, motion, amount);
+    let clip = matrix * vec4<f32>(deformed.point, 1.0);
+    let clip_dx = matrix * vec4<f32>(deformed.dx, 0.0);
+    let clip_dy = matrix * vec4<f32>(deformed.dy, 0.0);
+    let inverse_w = 1.0 / clip.w;
+    let ndc = clip.xy * inverse_w;
+    var sample: WarpSample;
+    sample.offset = ndc - target_ndc;
+    sample.jacobian_x = (clip_dx.xy - ndc * clip_dx.w) * inverse_w;
+    sample.jacobian_y = (clip_dy.xy - ndc * clip_dy.w) * inverse_w;
+    sample.visible = clip.w > 0.0 && clip.z >= 0.0 && clip.z <= clip.w;
+    return sample;
+}
+
+fn det_2x2(matrix: mat2x2<f32>) -> f32 {
+    return matrix[0].x * matrix[1].y - matrix[1].x * matrix[0].y;
+}
+
+fn inverse_2x2(matrix: mat2x2<f32>, determinant: f32) -> mat2x2<f32> {
+    return mat2x2<f32>(vec2<f32>(matrix[1].y, -matrix[0].y), vec2<f32>(-matrix[1].x, matrix[0].x)) * (1.0 / determinant);
+}
+
+fn newton_step(position: vec2<f32>, target_ndc: vec2<f32>, matrix: mat4x4<f32>, motion: u32, amount: f32, max_step: f32) -> vec2<f32> {
+    let sample = warp_sample(position, target_ndc, matrix, motion, amount);
+    let jacobian_det = det_2x2(mat2x2<f32>(sample.jacobian_x, sample.jacobian_y));
+    if abs(jacobian_det) < 1e-20 { return position; }
+    let step = -(inverse_2x2(mat2x2<f32>(sample.jacobian_x, sample.jacobian_y), jacobian_det) * sample.offset);
+    let length_step = length(step);
+    return position + select(step, step * (max_step / length_step), length_step > max_step);
+}
+
+/// ピクセルを変形前の局所座標へ戻して被覆率を求める。
+/// 逆写像が求まらないピクセルは折り返し等で対応が曖昧なため塗らない。
+fn warped_winding(input: WindfoilOutput, target_ndc: vec2<f32>, guess: vec2<f32>) -> f32 {
+    let matrix = mat4x4<f32>(input.matrix_0, input.matrix_1, input.matrix_2, input.matrix_3);
+    let bounds = path_header.bounds;
+    let size = max(bounds.zw - bounds.xy, vec2<f32>(1e-6));
+    let max_step = max(size.x, size.y) * 0.5;
+    let center = (bounds.xy + bounds.zw) * 0.5;
+    var position = select(center, clamp(guess, bounds.xy - size, bounds.zw + size), all(guess == guess));
+    for (var stage = 1u; stage <= input.warp_stages; stage += 1u) {
+        let amount = input.amount * f32(stage) / f32(input.warp_stages);
+        position = newton_step(position, target_ndc, matrix, input.motion, amount, max_step);
+        position = newton_step(position, target_ndc, matrix, input.motion, amount, max_step);
     }
-    return project_local(path_points[base], instances);
-}
-
-fn screen_point(base: u32, instance: u32, instances: InstancesInput) -> vec2<f32> {
-    let clip = projected_clip(base, instance, instances);
-    let normalized = clip.xy / clip.w;
-    return (normalized * vec2<f32>(0.5, -0.5) + 0.5) * vec2<f32>(f32(u_buffer.u_width), f32(u_buffer.u_height));
-}
-
-fn interval_integral(start: vec2<f32>, control: vec2<f32>, end: vec2<f32>) -> f32 {
-    if max(start.x, end.x) <= -0.5 || min(start.y, end.y) >= 0.5 || max(start.y, end.y) <= -0.5 { return 0.0; }
-    if min(start.x, end.x) >= 0.5 { return clamp(end.y, -0.5, 0.5) - clamp(start.y, -0.5, 0.5); }
-    return piece_integral(start, control, end, -0.5, 0.5, 0.5);
-}
-
-fn interval_sample(start: vec2<f32>, control: vec2<f32>, end: vec2<f32>) -> f32 {
-    if min(start.y, end.y) > 0.0 || max(start.y, end.y) <= 0.0 { return 0.0; }
-    let quadratic = start - 2.0 * control + end;
-    let linear = 2.0 * (control - start);
-    let parameter = monotone_root(quadratic.y, linear.y, start.y, end.y, 0.0);
-    return select(0.0, select(-1.0, 1.0, end.y > start.y), (quadratic.x * parameter + linear.x) * parameter + start.x > 0.0);
-}
-
-fn interior_extremum(numerator: f32, denominator: f32) -> f32 {
-    if denominator == 0.0 { return 1.0; }
-    let parameter = numerator / denominator;
-    return select(1.0, parameter, parameter > 0.0 && parameter < 1.0);
-}
-
-fn projected_integral(input: WindfoilOutput) -> f32 {
-    let instances = InstancesInput(input.matrix_0, input.matrix_1, input.matrix_2, input.matrix_3,
-        input.color, input.motion, input.start_time, input.gain, input.duration);
-    var area = 0.0;
-    for (var index = 0u; index < path_header.raw_count; index += 1u) {
-        let base = (path_header.raw_start + index) * 3u;
-        let start = screen_point(base, input.instance, instances) - input.position.xy;
-        let control = screen_point(base + 1u, input.instance, instances) - input.position.xy;
-        let end = screen_point(base + 2u, input.instance, instances) - input.position.xy;
-        let denominator = start - 2.0 * control + end;
-        let extrema = vec2<f32>(interior_extremum(start.x - control.x, denominator.x),
-            interior_extremum(start.y - control.y, denominator.y));
-        let first = min(extrema.x, extrema.y);
-        let second = max(extrema.x, extrema.y);
-        var remaining_start = start;
-        var remaining_control = control;
-        var previous = 0.0;
-        for (var piece = 0u; piece < 3u; piece += 1u) {
-            let next = select(select(first, second, piece == 1u), 1.0, piece == 2u);
-            if previous >= 1.0 { break; }
-            if next <= previous { continue; }
-            let parameter = (next - previous) / (1.0 - previous);
-            let first_control = mix(remaining_start, remaining_control, parameter);
-            let second_control = mix(remaining_control, end, parameter);
-            let middle = mix(first_control, second_control, parameter);
-            if u_buffer.u_antialiasing != 0u {
-                area += interval_integral(remaining_start, first_control, middle);
-            } else {
-                area += interval_sample(remaining_start, first_control, middle);
-            }
-            remaining_start = middle;
-            remaining_control = second_control;
-            previous = next;
-        }
+    position = newton_step(position, target_ndc, matrix, input.motion, input.amount, max_step);
+    let sample = warp_sample(position, target_ndc, matrix, input.motion, input.amount);
+    let jacobian_det = det_2x2(mat2x2<f32>(sample.jacobian_x, sample.jacobian_y));
+    let dimensions = vec2<f32>(f32(u_buffer.u_width), f32(u_buffer.u_height));
+    let residual = abs(sample.offset) * dimensions * 0.5;
+    if !sample.visible || abs(jacobian_det) < 1e-20 || any(residual > vec2<f32>(WARP_TOLERANCE)) { return 0.0; }
+    if u_buffer.u_antialiasing == 0u {
+        return winding_sample(position);
     }
-    return area;
+    // 1 ピクセル分の NDC 移動量を局所座標へ写し、fwidth と同じ形でフットプリントにする。
+    let inverse = inverse_2x2(mat2x2<f32>(sample.jacobian_x, sample.jacobian_y), jacobian_det);
+    let footprint = abs(inverse[0]) * (2.0 / dimensions.x) + abs(inverse[1]) * (2.0 / dimensions.y);
+    return winding_integral(position, max(footprint, vec2<f32>(1e-9)));
 }
+
+const WARP_TOLERANCE: f32 = 0.25;
 
 fn monotone_root(quadratic: f32, linear: f32, start: f32, end: f32, value: f32) -> f32 {
     let rising = end >= start;
@@ -636,21 +590,49 @@ fn winding_sample(center: vec2<f32>) -> f32 {
     return winding;
 }
 
+fn homography_local(input: WindfoilOutput, normalized: vec2<f32>) -> vec3<f32> {
+    let homogeneous = vec3<f32>(normalized, 1.0);
+    return vec3<f32>(dot(input.inverse_0, homogeneous), dot(input.inverse_1, homogeneous), dot(input.inverse_2, homogeneous));
+}
+
+/// ピクセルの四隅を局所座標へ戻した外接矩形を、被覆率を積分する範囲にする。
+/// 真横に近い視点では 1 ピクセル内でもホモグラフィの歪みが大きく、中心での線形近似では細いグリフを取りこぼす。
+/// 四隅のどれかが地平線を越える場合は外接矩形が有限にならないため、中心での微分で近似する。
+fn homography_footprint(input: WindfoilOutput, normalized: vec2<f32>, local: vec2<f32>, denominator: f32) -> vec4<f32> {
+    let half_pixel = 1.0 / vec2<f32>(f32(u_buffer.u_width), f32(u_buffer.u_height));
+    var lower = vec2<f32>(1e30);
+    var upper = vec2<f32>(-1e30);
+    var bounded = true;
+    for (var corner = 0u; corner < 4u; corner += 1u) {
+        let offset = vec2<f32>(f32(corner & 1u), f32(corner >> 1u)) * 2.0 - 1.0;
+        let projected = homography_local(input, normalized + offset * half_pixel);
+        bounded = bounded && projected.z * denominator > 0.0;
+        let point = projected.xy / select(1.0, projected.z, projected.z != 0.0);
+        lower = min(lower, point);
+        upper = max(upper, point);
+    }
+    if bounded {
+        return vec4<f32>((lower + upper) * 0.5, max(upper - lower, vec2<f32>(1e-9)));
+    }
+    let local_dx = (vec2<f32>(input.inverse_0.x, input.inverse_1.x) - local * input.inverse_2.x) / denominator;
+    let local_dy = (vec2<f32>(input.inverse_0.y, input.inverse_1.y) - local * input.inverse_2.y) / denominator;
+    return vec4<f32>(local, max((abs(local_dx) + abs(local_dy)) * 2.0 * half_pixel, vec2<f32>(1e-9)));
+}
+
 fn windfoil_color(input: WindfoilOutput, even_odd: bool) -> vec4<f32> {
     let dimensions = vec2<f32>(f32(u_buffer.u_width), f32(u_buffer.u_height));
     let normalized = input.position.xy / dimensions * vec2<f32>(2.0, -2.0) + vec2<f32>(-1.0, 1.0);
-    let homogeneous = vec3<f32>(normalized, 1.0);
-    let local_homogeneous = vec3<f32>(dot(input.inverse_0, homogeneous), dot(input.inverse_1, homogeneous), dot(input.inverse_2, homogeneous));
+    let local_homogeneous = homography_local(input, normalized);
     let denominator = select(1.0, local_homogeneous.z, local_homogeneous.z != 0.0);
     let local = local_homogeneous.xy / denominator;
-    let footprint = max(fwidth(local), vec2<f32>(1e-9));
     var winding = 0.0;
-    if input.projected != 0u {
-        winding = projected_integral(input);
+    if input.warp_stages != 0u {
+        winding = warped_winding(input, normalized, local);
     } else if u_buffer.u_antialiasing == 0u {
         winding = winding_sample(local);
     } else {
-        winding = winding_integral(local, footprint);
+        let footprint = homography_footprint(input, normalized, local, denominator);
+        winding = winding_integral(footprint.xy, footprint.zw);
     }
     let magnitude = abs(winding);
     let parity = magnitude - 2.0 * floor(magnitude * 0.5);
