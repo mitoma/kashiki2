@@ -23,7 +23,11 @@ use crate::{
 
 use stroke_parser::Action;
 use wgpu::{CurrentSurfaceTexture, InstanceDescriptor, SubmissionIndex};
-use winit::{dpi::PhysicalSize, event::WindowEvent, window::Window};
+use winit::{
+    dpi::PhysicalSize,
+    event::WindowEvent,
+    window::{ImeRequestData, Window},
+};
 
 fn model_batches_to_buffers<'a>(
     glyph_vertex_buffer: &'a GlyphVertexBuffer,
@@ -729,6 +733,10 @@ impl RenderState {
 
     pub(crate) fn action(&mut self, action: Action) -> InputResult {
         self.simple_state_callback.action(&self.context, action)
+    }
+
+    pub(crate) fn ime_request(&self) -> Option<ImeRequestData> {
+        self.simple_state_callback.ime_request(&self.context)
     }
 
     pub(crate) fn update(&mut self) {

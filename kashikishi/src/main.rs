@@ -46,9 +46,9 @@ use ui_support::{
         InMemoryActionRecordRepository,
     },
     camera::{CameraAdjustment, CameraOperation},
-    layout_engine::{Model, ModelOperation, World},
+    layout_engine::{ImeCursorAnchor, Model, ModelOperation, World},
     register_default_border, register_default_caret, run_support,
-    ui::{ImeInput, caret_char, ime_chars},
+    ui::{caret_char, ime_chars},
     ui_context::UiContext,
 };
 
@@ -90,7 +90,6 @@ fn warn_ignored_options_for_test(args: &Args) {
     let defaults = Args::parse_from(["kashikishi"]);
     if args.performance_mode
         || args.use_embedded_font
-        || args.ime_on_the_fly
         || args.clear_glyph_cache
         || args.font_names != defaults.font_names
     {
@@ -163,10 +162,6 @@ pub struct Args {
     /// use embedded font
     #[arg(short, long, default_value = "false")]
     pub use_embedded_font: bool,
-
-    /// ime on the fly mode
-    #[arg(short, long, default_value = "false")]
-    pub ime_on_the_fly: bool,
 
     /// font
     #[arg(short, long, default_values = ["UD デジタル 教科書体 N", "UD デジタル 教科書体 N-R"])]
@@ -327,7 +322,7 @@ struct KashikishiCallback {
     outgoing_worlds: Vec<OutgoingWorld>,
     /// スナップショットのテキストに出力するワールドの識別名
     world_name: &'static str,
-    ime: ImeInput,
+    ime_cursor_anchor: ImeCursorAnchor,
     action_processor_store: ActionProcessorStore,
     rokid_max_action: Rc<Mutex<RokidMaxAction>>,
     action_recorder: Rc<Mutex<ActionRecorder>>,
@@ -353,7 +348,6 @@ impl KashikishiCallback {
         keybinds
             .iter()
             .for_each(|k| store.register_keybind(k.clone()));
-        let ime = ImeInput::with_settings(config.editor_settings.clone());
 
         let mut action_processor_store = ActionProcessorStore::default();
         action_processor_store.add_default_system_processors();
@@ -373,7 +367,7 @@ impl KashikishiCallback {
             world: Box::new(NullWorld::new(window_size)),
             outgoing_worlds: Vec::new(),
             world_name: "null",
-            ime,
+            ime_cursor_anchor: ImeCursorAnchor::default(),
             action_processor_store,
             rokid_max_action,
             action_recorder,
@@ -463,7 +457,6 @@ impl SimpleStateCallback for KashikishiCallback {
         for outgoing in self.outgoing_worlds.iter_mut() {
             outgoing.world.get_mut().update(context);
         }
-        self.ime.update(context);
         if self.info_panel_visible
             && let Some(card) = self.system_info_card.as_mut()
         {
@@ -490,7 +483,15 @@ impl SimpleStateCallback for KashikishiCallback {
         }
     }
 
+    fn ime_request(&self, context: &UiContext) -> Option<winit::window::ImeRequestData> {
+        Some(
+            self.ime_cursor_anchor
+                .ime_request(self.world.get(), context.window_size()),
+        )
+    }
+
     fn action(&mut self, context: &UiContext, action: Action) -> InputResult {
+        self.ime_cursor_anchor.observe(&action, self.world.get());
         if let Action::Command(namespace, name, _) = &action
             && namespace.as_str() == "world"
             && self.world.before_world_action(context, name.as_str())
@@ -511,13 +512,9 @@ impl SimpleStateCallback for KashikishiCallback {
                 }
                 InputResult::ChangeColorTheme(color_theme) => {
                     self.config.editor_settings.set_color_theme(*color_theme);
-                    self.ime
-                        .set_editor_settings(self.config.editor_settings.clone());
                 }
                 InputResult::ChangeGlobalDirection(direction) => {
                     self.config.editor_settings.set_global_direction(*direction);
-                    self.ime
-                        .set_editor_settings(self.config.editor_settings.clone());
                 }
                 InputResult::ChangeOutlineFillRule(outline_fill_rule) => {
                     self.config
@@ -588,17 +585,10 @@ impl SimpleStateCallback for KashikishiCallback {
             }
             Action::ImeInput(value) => {
                 context.register_string(value.clone());
-
-                if self.config.ime_on_the_fly {
-                    // インラインプレエディットをクリア
-                    self.world.get_mut().model_operation(
-                        &ui_support::layout_engine::ModelOperation::SetPreedit(None),
-                    );
-                } else {
-                    self.ime
-                        .apply_ime_event(&Action::ImeInput(value.clone()), context);
-                }
-
+                // インラインプレエディットをクリア
+                self.world
+                    .get_mut()
+                    .model_operation(&ui_support::layout_engine::ModelOperation::SetPreedit(None));
                 self.world
                     .get_mut()
                     .editor_operation(&EditorOperation::InsertString(value));
@@ -606,19 +596,10 @@ impl SimpleStateCallback for KashikishiCallback {
             }
             Action::ImePreedit(value, position) => {
                 context.register_string(value.clone());
-
-                if self.config.ime_on_the_fly {
-                    // フォーカス中の TextEdit にプレエディットを反映
-                    self.world.get_mut().model_operation(
-                        &ui_support::layout_engine::ModelOperation::SetPreedit(Some((
-                            value, position,
-                        ))),
-                    );
-                } else {
-                    self.ime
-                        .apply_ime_event(&Action::ImePreedit(value.clone(), position), context);
-                }
-
+                // フォーカス中の TextEdit にプレエディットを反映
+                self.world.get_mut().model_operation(
+                    &ui_support::layout_engine::ModelOperation::SetPreedit(Some((value, position))),
+                );
                 InputResult::InputConsumed
             }
             Action::ImeEnable => InputResult::Noop,
@@ -646,18 +627,8 @@ impl SimpleStateCallback for KashikishiCallback {
             })
             .collect();
         model_batches.extend(world.render_batches());
-        let mut ime_instances = self.ime.get_instances();
 
-        if world.has_modal() {
-            if !ime_instances.is_empty() {
-                model_batches.push(ui_support::layout_engine::ModelRenderBatch {
-                    surface_instances: vec![],
-                    vector_instances: vec![],
-                    glyph_instances: ime_instances,
-                    opacity: 1.0,
-                });
-            }
-        } else {
+        if !world.has_modal() {
             let mut overlay_glyph_instances = Vec::new();
             let mut overlay_surface_instances = Vec::new();
             let mut overlay_vector_instances = Vec::new();
@@ -671,7 +642,6 @@ impl SimpleStateCallback for KashikishiCallback {
                 overlay_surface_instances.extend(self.world.overlay_surface_instances());
                 overlay_vector_instances.extend(self.world.overlay_vector_instances());
             }
-            overlay_glyph_instances.append(&mut ime_instances);
             model_batches.push(ui_support::layout_engine::ModelRenderBatch {
                 surface_instances: overlay_surface_instances,
                 vector_instances: overlay_vector_instances,

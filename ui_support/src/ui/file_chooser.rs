@@ -116,6 +116,10 @@ impl Model for FileChooser {
         self.select_box.focus_position()
     }
 
+    fn ime_cursor_area(&self) -> Option<crate::layout_engine::ImeCursorArea> {
+        self.select_box.ime_cursor_area()
+    }
+
     fn set_rotation(&mut self, rotation: glam::Quat) {
         self.select_box.set_rotation(rotation);
     }

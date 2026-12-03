@@ -1,10 +1,4 @@
-use std::{
-    ops::Range,
-    sync::{
-        Arc,
-        mpsc::{Receiver, Sender},
-    },
-};
+use std::sync::{Arc, mpsc::Receiver};
 
 use glam::{Quat, Vec3};
 use phisical_layouter::{
@@ -38,20 +32,17 @@ use crate::{
 use crate::{
     easing_value::EasingPointN,
     layout_engine::{
-        DebugModelDetails, DebugModelNode, DebugTextEditSnapshot, Model, ModelAttributes,
-        ModelBorder, ModelOperation, ModelOperationResult, ModelSurfaceStyle,
+        DebugModelDetails, DebugModelNode, DebugTextEditSnapshot, ImeCursorArea, Model,
+        ModelAttributes, ModelBorder, ModelOperation, ModelOperationResult, ModelSurfaceStyle,
     },
     retiring::Retiring,
     ui::{CharAttribute, Decoration},
     ui_context::{HighlightMode, TextContext},
 };
 
-use super::{
-    caret_char,
-    view_element_state::{
-        BorderStates, CaretStates, CharStates, SURFACE_OUTSET, SurfaceGeometry,
-        ViewElementStateUpdateRequest, surface_corner_radius, update_model_surface_instances,
-    },
+use super::view_element_state::{
+    BorderStates, CaretStates, CharStates, SURFACE_OUTSET, SurfaceGeometry,
+    ViewElementStateUpdateRequest, surface_corner_radius, update_model_surface_instances,
 };
 
 // IME プレエディットの状態
@@ -84,14 +75,18 @@ impl PreeditState {
     }
 }
 
+// 縦書き時に IME 候補ウィンドウを右へずらす量（物理ピクセル）。経験的な値
+const VERTICAL_IME_SCREEN_OFFSET_X: f32 = 30.0;
+
+// キャレットは文字と文字の間に置くので幅を持たない。
+// キャレットの SVG は中心に棒を描くため、インスタンス位置がそのまま挿入位置になる。
+const CARET_WIDTH: CharWidth = CharWidth::Proportional(0.0);
+
 pub struct TextEdit {
     config: TextContext,
 
     editor: Editor,
     receiver: Receiver<ChangeEvent>,
-
-    text_edit_operation_sender: Sender<TextEditOperation>,
-    text_edit_operation_receiver: Receiver<TextEditOperation>,
 
     char_states: CharStates,
     caret_states: CaretStates,
@@ -173,6 +168,43 @@ impl Model for TextEdit {
         }
         self.rotation.update([x, y, z, w]);
         self.config_updated = true;
+    }
+
+    fn ime_cursor_area(&self) -> Option<ImeCursorArea> {
+        if self.config.hyde_caret {
+            return None;
+        }
+        let (position, scale) = self.caret_states.main_caret_geometry()?;
+        // 連続入力時にアニメーション途中の位置を拾わないよう、目標値で計算する
+        let [bound_x, bound_y] = self.bound.last();
+        let model_position = Vec3::from_array(self.position.last());
+        let rotation = Quat::from_array(self.rotation.last());
+        // キャレットの位置は挿入位置そのものなので、行の幅（縦書きでは列の幅）だけを持つ
+        // 幅 0 の矩形を IME に伝える
+        let mut local = Vec3::from_array(position) - Vec3::new(bound_x / 2.0, -bound_y / 2.0, 0.0);
+        let line_size = glam::Vec2::from_array(scale) * glam::Vec2::from_array(self.world_scale);
+        let mut screen_offset = glam::Vec2::ZERO;
+        let half = match self.config.direction {
+            Direction::Horizontal => glam::Vec2::new(0.0, line_size.y / 2.0),
+            Direction::Vertical => {
+                // 縦書きでは候補ウィンドウが入力中の列に重ならないよう、列 1 つ分と
+                // 固定のピクセル数だけ右へずらす
+                local.x += line_size.x;
+                screen_offset.x = VERTICAL_IME_SCREEN_OFFSET_X;
+                glam::Vec2::new(line_size.x / 2.0, 0.0)
+            }
+        };
+        let corners = [
+            Vec3::new(-half.x, half.y, 0.0),
+            Vec3::new(half.x, half.y, 0.0),
+            Vec3::new(half.x, -half.y, 0.0),
+            Vec3::new(-half.x, -half.y, 0.0),
+        ]
+        .map(|offset| model_position + rotation * (local + offset));
+        Some(ImeCursorArea {
+            corners,
+            screen_offset,
+        })
     }
 
     fn rotation(&self) -> Quat {
@@ -528,7 +560,6 @@ impl Model for TextEdit {
 impl TextEdit {
     pub fn new(config: TextContext) -> Self {
         let (tx, rx) = std::sync::mpsc::channel();
-        let (text_edit_operation_sender, text_edit_operation_receiver) = std::sync::mpsc::channel();
 
         let position = EasingPointN::new([0.0, 0.0, 0.0]);
         let bound = config.min_bound.into();
@@ -539,9 +570,6 @@ impl TextEdit {
             config,
             editor: Editor::new(tx),
             receiver: rx,
-
-            text_edit_operation_sender,
-            text_edit_operation_receiver,
 
             char_states: CharStates::default(),
             caret_states: CaretStates::default(),
@@ -605,10 +633,6 @@ impl TextEdit {
 
     fn needs_layout_update(&self, calculator_updated: bool) -> bool {
         self.buffer_updated || self.config_updated || calculator_updated
-    }
-
-    pub(crate) fn text_edit_operation(&mut self, op: TextEditOperation) {
-        self.text_edit_operation_sender.send(op).unwrap();
     }
 
     fn highlight_mode_name(&self) -> &'static str {
@@ -841,22 +865,6 @@ impl TextEdit {
                 }
             }
         }
-        // editor のイベントを処理した後に textedit 特有の Operation を処理する
-        // そうしなければ char_state のインスタンスが期待通りに存在しないため
-        while let Ok(event) = self.text_edit_operation_receiver.try_recv() {
-            match event {
-                TextEditOperation::SetThemedColor(range, color) => {
-                    self.char_states.update_states(
-                        &range,
-                        &ViewElementStateUpdateRequest {
-                            base_color: Some(color),
-                            ..Default::default()
-                        },
-                        &self.config,
-                    );
-                }
-            }
-        }
     }
 
     #[inline]
@@ -969,10 +977,9 @@ impl TextEdit {
 
         // update caret position
         {
-            let caret_width = char_width_calcurator.get_width(caret_char(CaretType::Primary));
             let position = Self::get_adjusted_position(
                 &self.config,
-                caret_width,
+                CARET_WIDTH,
                 bound,
                 [
                     layout.column_to_legacy_units(layout.main_caret_pos.col),
@@ -987,10 +994,9 @@ impl TextEdit {
             );
         }
         if let Some(mark_pos) = layout.mark_pos {
-            let caret_width = char_width_calcurator.get_width(caret_char(CaretType::Mark));
             let position = Self::get_adjusted_position(
                 &self.config,
-                caret_width,
+                CARET_WIDTH,
                 bound,
                 [
                     layout.column_to_legacy_units(mark_pos.col),
@@ -1062,12 +1068,8 @@ impl TextEdit {
         let model_attributes = self.model_attributes();
 
         // update caret
-        self.caret_states.update_instances(
-            update_environment,
-            &model_attributes,
-            char_width_calcurator,
-            &self.config,
-        );
+        self.caret_states
+            .update_instances(update_environment, &model_attributes, &self.config);
 
         // update chars
         self.char_states.update_instances(
@@ -1088,21 +1090,6 @@ impl TextEdit {
 
     fn max_display_width(&self) -> usize {
         (self.config.max_col as f32 / self.config.col_interval).abs() as usize
-    }
-
-    pub(crate) fn set_config(&mut self, config: TextContext) {
-        // direction が変わった場合は char_states の direction も更新する
-        self.char_states.instances.set_direction(&config.direction);
-        self.config = config;
-        self.position.update_duration_and_easing_func(
-            self.config.char_easings.position_easing.duration,
-            self.config.char_easings.position_easing.easing_func,
-        );
-        self.bound.update_duration_and_easing_func(
-            self.config.char_easings.position_easing.duration,
-            self.config.char_easings.position_easing.easing_func,
-        );
-        self.config_updated = true;
     }
 
     fn collect_preedit_chars(&self, layout: &PhysicalLayout) -> (Vec<BufferChar>, bool) {
@@ -1248,14 +1235,77 @@ impl TextEdit {
     }
 }
 
-pub enum TextEditOperation {
-    // テーマカラーを Range の範囲で設定する
-    SetThemedColor(Range<CellPosition>, ThemedColor),
+#[cfg(test)]
+impl TextEdit {
+    pub(crate) fn with_test_caret(position: Vec3) -> Self {
+        let mut position: EasingPointN<3> = position.into();
+        position
+            .update_duration_and_easing_func(web_time::Duration::ZERO, nenobi::functions::sin_out);
+        Self {
+            position,
+            bound: [4.0, 4.0].into(),
+            caret_states: CaretStates::with_test_caret([1.0, -1.0, 0.0], [1.0, 1.0]),
+            ..Default::default()
+        }
+    }
 }
 
 #[cfg(test)]
 mod font_change_tests {
     use super::*;
+
+    #[test]
+    fn ime_cursor_area_matches_target_rotated_caret_and_vertical_scale() {
+        for direction in [Direction::Horizontal, Direction::Vertical] {
+            let mut text_edit = TextEdit {
+                config: TextContext {
+                    direction,
+                    col_scale: 0.5,
+                    row_scale: 1.5,
+                    ..Default::default()
+                },
+                position: [3.0, 4.0, 0.0].into(),
+                rotation: Quat::from_rotation_z(std::f32::consts::FRAC_PI_2)
+                    .to_array()
+                    .into(),
+                bound: [8.0, 6.0].into(),
+                world_scale: [2.0, 1.0],
+                ..Default::default()
+            };
+            text_edit.caret_states =
+                CaretStates::with_test_caret([2.0, -1.0, 0.0], text_edit.config.instance_scale());
+            let ime_area = text_edit.ime_cursor_area().unwrap();
+            let area = ime_area.corners;
+            let center = area.into_iter().sum::<Vec3>() / 4.0;
+            let scale = text_edit.config.instance_scale();
+            let line_size = glam::Vec2::from_array(scale) * glam::Vec2::from_array([2.0, 1.0]);
+            // キャレット位置（挿入位置）を通る、行（縦書きでは列）方向に幅 0 の矩形になる。
+            // 90 度回転しているので、縦書きの右方向へのずらしはワールドの +Y になる
+            let (shift, screen_offset_x, width, height) = match direction {
+                Direction::Horizontal => (0.0, 0.0, 0.0, line_size.y),
+                Direction::Vertical => {
+                    (line_size.x, VERTICAL_IME_SCREEN_OFFSET_X, line_size.x, 0.0)
+                }
+            };
+            assert!((center - Vec3::new(1.0, 2.0 + shift, 0.0)).length() < 1e-5);
+            assert_eq!(
+                ime_area.screen_offset,
+                glam::Vec2::new(screen_offset_x, 0.0)
+            );
+            assert!(((area[1] - area[0]).length() - width).abs() < 1e-5);
+            assert!(((area[2] - area[1]).length() - height).abs() < 1e-5);
+
+            text_edit.position.update_duration_and_easing_func(
+                web_time::Duration::from_secs(3600),
+                nenobi::functions::sin_out,
+            );
+            text_edit.set_position(Vec3::new(30.0, 40.0, 0.0));
+            let moved = text_edit.ime_cursor_area().unwrap().corners;
+            assert!((moved[0] - area[0] - Vec3::new(27.0, 36.0, 0.0)).length() < 1e-4);
+            text_edit.config.hyde_caret = true;
+            assert!(text_edit.ime_cursor_area().is_none());
+        }
+    }
 
     #[test]
     fn font_change_invalidates_text_layout_without_editing() {

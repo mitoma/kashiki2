@@ -366,6 +366,10 @@ impl ActionStore {
                     };
                     self.get_action_by_mouse(action, Some(ActionArgument::Float(gain)))
                 }
+                _ => {
+                    warn!("Unsupported mouse scroll delta: {delta:?}");
+                    None
+                }
             },
             _ => None,
         }

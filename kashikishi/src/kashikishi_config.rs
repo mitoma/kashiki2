@@ -1,27 +1,14 @@
 use serde::{Deserialize, Serialize};
 use ui_support::editor_settings::EditorSettings;
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub(crate) struct KashikishiConfig {
-    pub(crate) ime_on_the_fly: bool,
     pub(crate) font: Option<String>,
     pub(crate) ascii_override_font: Option<String>,
     /// 組み込みシェーダーアートの識別名 (例: "starfield_warp", "gradient")
     pub(crate) background_shader: Option<String>,
     #[serde(default)]
     pub(crate) editor_settings: EditorSettings,
-}
-
-impl Default for KashikishiConfig {
-    fn default() -> Self {
-        KashikishiConfig {
-            ime_on_the_fly: true,
-            font: None,
-            ascii_override_font: None,
-            background_shader: None,
-            editor_settings: EditorSettings::default(),
-        }
-    }
 }
 
 impl KashikishiConfig {

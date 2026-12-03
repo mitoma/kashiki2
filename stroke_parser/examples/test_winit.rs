@@ -72,7 +72,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         store,
     };
 
-    event_loop.run_app(app)?;
+    event_loop.run_app(Box::new(app))?;
 
     Ok(())
 }

@@ -1,4 +1,4 @@
-use std::{collections::BTreeMap, collections::BTreeSet, ops::Range};
+use std::{collections::BTreeMap, collections::BTreeSet};
 
 use glam::{Mat4, Quat, Vec3};
 use rand::RngExt;
@@ -425,23 +425,6 @@ impl CharStates {
             });
     }
 
-    pub(crate) fn update_states(
-        &mut self,
-        range: &Range<CellPosition>,
-        update_request: &ViewElementStateUpdateRequest,
-        text_context: &TextContext,
-    ) {
-        let chars: Vec<BufferChar> = self
-            .chars
-            .keys()
-            .filter(|c| range.contains(&c.position))
-            .cloned()
-            .collect();
-        for c in chars.iter() {
-            self.update_state(c, update_request, text_context);
-        }
-    }
-
     pub(crate) fn update_state(
         &mut self,
         c: &BufferChar,
@@ -718,6 +701,24 @@ pub(crate) struct CaretStates {
 }
 
 impl CaretStates {
+    #[cfg(test)]
+    pub(crate) fn with_test_caret(position: [f32; 3], scale: [f32; 2]) -> Self {
+        Self {
+            main_caret: Some((
+                Caret::new_without_event(CellPosition { row: 0, col: 0 }, CaretType::Primary),
+                ViewElementState {
+                    position: position.into(),
+                    scale: scale.into(),
+                    color: [0.0; 3].into(),
+                    motion_gain: [0.0].into(),
+                    in_selection: false,
+                    base_color: ThemedColor::TextEmphasized,
+                },
+            )),
+            ..Default::default()
+        }
+    }
+
     pub(crate) fn main_caret_logical_position(&self) -> Option<[usize; 2]> {
         self.main_caret
             .as_ref()
@@ -726,6 +727,12 @@ impl CaretStates {
 
     pub(crate) fn main_caret_position(&self) -> Option<[f32; 3]> {
         self.main_caret.as_ref().map(|(_, s)| s.position.last())
+    }
+
+    pub(crate) fn main_caret_geometry(&self) -> Option<([f32; 3], [f32; 2])> {
+        self.main_caret
+            .as_ref()
+            .map(|(_, state)| (state.position.last(), state.scale.last()))
     }
 
     pub(crate) fn add_caret(
@@ -875,40 +882,22 @@ impl CaretStates {
         &mut self,
         update_environment: bool,
         model_attribuetes: &ModelAttributes,
-        char_width_calcurator: &CharWidthCalculator,
         text_context: &TextContext,
     ) {
+        let rotation = caret_rotation(text_context);
         // update caret
         if let Some((c, i)) = self.main_caret.as_mut() {
             if !update_environment && !i.in_animation() {
                 //
             } else if let Some(instance) = self.instances.get_mut(&(*c).into()) {
-                update_instance(
-                    instance,
-                    i,
-                    model_attribuetes,
-                    calc_rotation(
-                        caret_char(c.caret_type),
-                        text_context,
-                        char_width_calcurator,
-                    ),
-                );
+                update_instance(instance, i, model_attribuetes, rotation);
             }
         }
         if let Some((c, i)) = self.mark.as_mut() {
             if !update_environment && !i.in_animation() {
                 //
             } else if let Some(instance) = self.instances.get_mut(&(*c).into()) {
-                update_instance(
-                    instance,
-                    i,
-                    model_attribuetes,
-                    calc_rotation(
-                        caret_char(c.caret_type),
-                        text_context,
-                        char_width_calcurator,
-                    ),
-                );
+                update_instance(instance, i, model_attribuetes, rotation);
             }
         }
 
@@ -920,12 +909,7 @@ impl CaretStates {
         for (id, (c, i)) in self.removed_carets.iter_mut() {
             let caret_char = caret_char(c.caret_type);
             if let Some(instance) = self.instances.get_mut_retired(caret_char, id) {
-                update_instance(
-                    instance,
-                    i,
-                    model_attribuetes,
-                    calc_rotation(caret_char, text_context, char_width_calcurator),
-                );
+                update_instance(instance, i, model_attribuetes, rotation);
             }
         }
     }
@@ -989,6 +973,15 @@ fn update_instance(
     instance.rotation = match char_rotation {
         Some(r) => model_attribuetes.rotation * r,
         None => model_attribuetes.rotation,
+    }
+}
+
+// キャレットは幅を持たない縦棒の SVG なので、縦書きでは文字幅によらず常に横向きに回転する
+#[inline]
+fn caret_rotation(text_context: &TextContext) -> Option<Quat> {
+    match text_context.direction {
+        Direction::Horizontal => None,
+        Direction::Vertical => Some(Quat::from_axis_angle(Vec3::Z, -90.0f32.to_radians())),
     }
 }
 

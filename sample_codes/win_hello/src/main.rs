@@ -135,7 +135,9 @@ mod windows {
     /// https://github.com/bitwarden/clients/blob/bcb2a976b094f57f1f7e1261e2692f12103d7b16/apps/desktop/desktop_native/src/biometric/windows.rs
     pub(crate) fn inner_main() {
         let event_loop = EventLoop::new().unwrap();
-        event_loop.run_app(App { attributes: None }).unwrap();
+        event_loop
+            .run_app(Box::new(App { attributes: None }))
+            .unwrap();
     }
 
     async fn setup_first() -> Result<()> {

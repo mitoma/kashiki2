@@ -222,6 +222,10 @@ impl Model for StackLayout {
         self.rotation.update(rotation.into());
     }
 
+    fn ime_cursor_area(&self) -> Option<crate::layout_engine::ImeCursorArea> {
+        self.models.get(self.focus_model_index?)?.ime_cursor_area()
+    }
+
     fn rotation(&self) -> glam::Quat {
         Quat::from_array(self.rotation.current())
     }
