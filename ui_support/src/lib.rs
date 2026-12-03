@@ -285,9 +285,6 @@ impl ApplicationHandler for App {
         let input_result = state.input(&event);
 
         match input_result {
-            InputResult::SendImeRequest(data) => {
-                ime_update(window.as_ref().as_ref(), data, last_ime_request);
-            }
             InputResult::InputConsumed => {
                 // state 内で処理が行われたので何もしない
             }
@@ -426,9 +423,7 @@ impl ApplicationHandler for App {
                         // 主なケースとしては、大量の文字を入力後にレイアウトを変更するケース。
                         // この場合 render 後に post_action_queue_receiver にたまった action を処理するのが良い。
                         while let Ok(action) = state.post_action_queue_receiver.try_recv() {
-                            if let InputResult::SendImeRequest(data) = state.action(action) {
-                                ime_update(window.as_ref().as_ref(), data, last_ime_request);
-                            }
+                            let _ = state.action(action);
                         }
                     }
                     _ => {}
@@ -438,9 +433,6 @@ impl ApplicationHandler for App {
         // input イベント後に連鎖して action が発生するケースがあるのでここで処理していく
         while let Ok(action) = state.action_queue_receiver.try_recv() {
             match state.action(action) {
-                InputResult::SendImeRequest(data) => {
-                    ime_update(window.as_ref().as_ref(), data, last_ime_request);
-                }
                 InputResult::InputConsumed => {
                     // state 内で処理が行われたので何もしない
                 }
@@ -495,7 +487,7 @@ impl ApplicationHandler for App {
                 InputResult::Noop => {}
             }
         }
-        if let InputResult::SendImeRequest(data) = state.ime_request() {
+        if let Some(data) = state.ime_request() {
             ime_update(window.as_ref().as_ref(), data, last_ime_request);
         } else if last_ime_request.is_none() {
             ime_update(
@@ -600,7 +592,6 @@ fn handle_action_result(input_result: InputResult, state: &mut RenderState) -> O
             None
         }
         InputResult::SendExit => Some(input_result),
-        InputResult::SendImeRequest(_) => None,
         InputResult::ToggleFullScreen => Some(input_result),
         InputResult::SetFullScreen(_) => Some(input_result),
         InputResult::ToggleDecorations => Some(input_result),
@@ -627,7 +618,6 @@ pub enum InputResult {
     ChangeAsciiOverrideFont(Option<String>),
     ChangeQuarity(Quarity),
     SendExit,
-    SendImeRequest(ImeRequestData),
     Noop,
 }
 

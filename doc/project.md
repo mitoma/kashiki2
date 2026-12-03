@@ -84,13 +84,12 @@ Measure-Command { mise exec -- cargo test --all --no-run *> $env:TEMP\kashikishi
 保持はワールド座標で行い、毎回現在のカメラで投影するので、スクロールしても開始位置の
 文字に追従します。空の preedit・確定・IME の有効化/無効化で保持を解除します。
 
-`SimpleStateCallback::ime_request` の通知を `InputResult::SendImeRequest` に変換し、
-ウィンドウ層で `Window::request_ime_update` に渡します。入力処理後と描画更新後に
+`SimpleStateCallback::ime_request` が返す `Option<ImeRequestData>` を、
+ウィンドウ層で受け取り、`Some` の場合に `Window::request_ime_update` に渡します。入力処理後と描画更新後に
 領域を確認するため、カーソル移動・カメラ移動・ズーム・リサイズにも追従します。
 通知は領域が変わったときだけ送ります。領域は物理座標なので DPI の二重変換はしません。
 入力先がない World は従来の下部中央の配置を使います。
-コールバックが位置通知を実装しない場合も従来の配置を維持し、
-入力処理から直接 `SendImeRequest` を返すこともできます。
+コールバックが位置通知を実装しない場合も従来の配置を維持します。
 画像生成・ヘッドレス実行ではウィンドウがないため IME 通知は適用しません。
 
 ### kashikishi（メインアプリケーション）
