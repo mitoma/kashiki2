@@ -1,7 +1,12 @@
-use std::path::PathBuf;
+use std::{
+    collections::{HashMap, hash_map::DefaultHasher},
+    hash::{Hash, Hasher},
+    path::{Path, PathBuf},
+    sync::{Arc, Mutex, OnceLock, Weak},
+};
 
 use font_collector::FontData;
-use redb::{Database, ReadableDatabase, TableDefinition, TypeName, Value};
+use redb::{Database, ReadableDatabase, TableDefinition};
 
 use crate::{
     char_width_calcurator::CharWidth,
@@ -9,54 +14,25 @@ use crate::{
     vector_vertex::{VectorVertex, Vertex},
 };
 
-const GLYPH_TABLE: TableDefinition<&str, GlyphVertex> = TableDefinition::new("glyphs");
+const GLYPH_TABLE: TableDefinition<u32, &[u8]> = TableDefinition::new("glyphs_v2");
+// 変換アルゴリズムやバイナリ形式を変更した場合も更新する。
+const CACHE_VERSION: u32 = 2;
 
-impl Value for GlyphVertex {
-    type SelfType<'a>
-        = GlyphVertex
-    where
-        Self: 'a;
-
-    type AsBytes<'a>
-        = Vec<u8>
-    where
-        Self: 'a;
-
-    fn fixed_width() -> Option<usize> {
-        None
+/// 固定キーのハッシュを使う。Rust の更新で実装が変わった場合はキャッシュも再生成される。
+fn fonts_hash(fonts: &[FontData], ascii_override: Option<&FontData>) -> u64 {
+    let mut hash = DefaultHasher::new();
+    CACHE_VERSION.hash(&mut hash);
+    crate::debug_mode::DEBUG_FLAGS
+        .show_glyph_outline
+        .hash(&mut hash);
+    ascii_override.is_some().hash(&mut hash);
+    fonts.len().hash(&mut hash);
+    for font in ascii_override.into_iter().chain(fonts) {
+        font.index.hash(&mut hash);
+        font.font_name.hash(&mut hash);
+        font.binary.hash(&mut hash);
     }
-
-    fn from_bytes<'a>(data: &'a [u8]) -> Self::SelfType<'a>
-    where
-        Self: 'a,
-    {
-        deserialize_glyph_vertex(data).expect("deserialize glyph vertex from bytes")
-    }
-
-    fn as_bytes<'a, 'b: 'a>(value: &'a Self::SelfType<'b>) -> Self::AsBytes<'a>
-    where
-        Self: 'b,
-    {
-        serialize_glyph_vertex(value)
-    }
-
-    fn type_name() -> redb::TypeName {
-        TypeName::new("GlyphVertex")
-    }
-}
-
-/// フォントバイナリの FNV-1a ハッシュを計算する（実行間で安定した値を返す）
-fn fonts_hash(fonts: &[FontData]) -> u64 {
-    const FNV_PRIME: u64 = 1099511628211;
-    const FNV_OFFSET: u64 = 14695981039346656037;
-    let mut hash = FNV_OFFSET;
-    for font in fonts {
-        for &byte in &font.binary {
-            hash ^= byte as u64;
-            hash = hash.wrapping_mul(FNV_PRIME);
-        }
-    }
-    hash
+    hash.finish()
 }
 
 fn cache_dir() -> PathBuf {
@@ -65,8 +41,8 @@ fn cache_dir() -> PathBuf {
         .join("kashikishi")
 }
 
-fn cache_db_path(fonts: &[FontData]) -> PathBuf {
-    let hash = fonts_hash(fonts);
+fn cache_db_path(fonts: &[FontData], ascii_override: Option<&FontData>) -> PathBuf {
+    let hash = fonts_hash(fonts, ascii_override);
     cache_dir().join(format!("glyph_cache_{hash:016x}.redb"))
 }
 
@@ -110,22 +86,49 @@ pub fn clear_glyph_cache() {
 }
 
 pub(crate) struct GlyphCache {
-    db: Database,
+    db: Arc<Database>,
+}
+
+static OPEN_DATABASES: OnceLock<Mutex<HashMap<PathBuf, Weak<Database>>>> = OnceLock::new();
+
+#[derive(Debug, thiserror::Error)]
+enum CacheError {
+    #[error(transparent)]
+    Transaction(#[from] redb::TransactionError),
+    #[error(transparent)]
+    Table(#[from] redb::TableError),
+    #[error(transparent)]
+    Storage(#[from] redb::StorageError),
+    #[error(transparent)]
+    Commit(#[from] redb::CommitError),
 }
 
 impl GlyphCache {
     /// キャッシュを開く。失敗した場合は None を返しログに警告を出す。
-    pub(crate) fn open(fonts: &[FontData]) -> Option<Self> {
-        let path = cache_db_path(fonts);
+    pub(crate) fn open(fonts: &[FontData], ascii_override: Option<&FontData>) -> Option<Self> {
+        Self::open_path(&cache_db_path(fonts, ascii_override))
+    }
+
+    pub(crate) fn open_path(path: &Path) -> Option<Self> {
+        let mut databases = OPEN_DATABASES
+            .get_or_init(Mutex::default)
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if let Some(db) = databases.get(path).and_then(Weak::upgrade) {
+            return Some(Self { db });
+        }
         if let Some(parent) = path.parent()
             && let Err(e) = std::fs::create_dir_all(parent)
         {
             log::warn!("グリフキャッシュディレクトリの作成に失敗: {e}");
             return None;
         }
-        match Database::create(&path) {
+        match Database::create(path) {
             Ok(db) => {
                 log::info!("グリフキャッシュを開きました: {}", path.display());
+                let db = Arc::new(db);
+                databases.retain(|_, db| db.strong_count() > 0);
+                databases.insert(path.to_path_buf(), Arc::downgrade(&db));
                 Some(Self { db })
             }
             Err(e) => {
@@ -135,42 +138,64 @@ impl GlyphCache {
         }
     }
 
-    fn make_key(c: char, width: CharWidth) -> String {
-        let width_key = match width {
-            CharWidth::Regular => "R".to_string(),
-            CharWidth::Wide => "W".to_string(),
-            CharWidth::Proportional(width) => format!("P{:08x}", width.to_bits()),
+    pub(crate) fn get_many(&self, chars: &[(char, CharWidth)]) -> Vec<Option<GlyphVertex>> {
+        match self.get_many_inner(chars) {
+            Ok(glyphs) => glyphs,
+            Err(e) => {
+                log::warn!("グリフキャッシュの読み込みに失敗: {e}");
+                chars.iter().map(|_| None).collect()
+            }
+        }
+    }
+
+    fn get_many_inner(
+        &self,
+        chars: &[(char, CharWidth)],
+    ) -> Result<Vec<Option<GlyphVertex>>, CacheError> {
+        let read_txn = self.db.begin_read()?;
+        let table = match read_txn.open_table(GLYPH_TABLE) {
+            Ok(table) => table,
+            Err(redb::TableError::TableDoesNotExist(_)) => {
+                return Ok(chars.iter().map(|_| None).collect());
+            }
+            Err(e) => return Err(e.into()),
         };
-        format!("{}:{width_key}", c as u32)
+        chars
+            .iter()
+            .map(|&(c, _)| {
+                let Some(entry) = table.get(c as u32)? else {
+                    return Ok(None);
+                };
+                let glyph = deserialize_glyph_vertex(entry.value()).filter(|glyph| glyph.c == c);
+                if glyph.is_none() {
+                    log::warn!("グリフキャッシュが不正なため再生成します: {c:?}");
+                }
+                Ok(glyph)
+            })
+            .collect()
     }
 
-    /// キャッシュからグリフ頂点データを取得する。存在しない場合は None を返す。
-    pub(crate) fn get(&self, c: char, width: CharWidth) -> Option<GlyphVertex> {
-        let read_txn = self.db.begin_read().ok()?;
-        let table = read_txn.open_table(GLYPH_TABLE).ok()?;
-        table
-            .get(Self::make_key(c, width).as_str())
-            .ok()
-            .flatten()
-            .map(|entry| entry.value())
-    }
-
-    /// グリフ頂点データをキャッシュに保存する。失敗した場合はログに警告を出す。
-    pub(crate) fn set(&self, glyph: &GlyphVertex, width: CharWidth) {
-        if let Err(e) = self.set_inner(Self::make_key(glyph.c, width).as_str(), glyph) {
+    pub(crate) fn set_many<'a>(&self, glyphs: impl Iterator<Item = &'a GlyphVertex>) {
+        let mut glyphs = glyphs.peekable();
+        if glyphs.peek().is_none() {
+            return;
+        }
+        if let Err(e) = self.set_many_inner(glyphs) {
             log::warn!("グリフキャッシュへの書き込みに失敗: {e}");
         }
     }
 
-    fn set_inner(
+    fn set_many_inner<'a>(
         &self,
-        key: &str,
-        glyph: &GlyphVertex,
-    ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+        glyphs: impl Iterator<Item = &'a GlyphVertex>,
+    ) -> Result<(), CacheError> {
         let write_txn = self.db.begin_write()?;
         {
             let mut table = write_txn.open_table(GLYPH_TABLE)?;
-            table.insert(key, glyph)?;
+            for glyph in glyphs {
+                let data = serialize_glyph_vertex(glyph);
+                table.insert(glyph.c as u32, data.as_slice())?;
+            }
         }
         write_txn.commit()?;
         Ok(())
@@ -194,6 +219,7 @@ fn deserialize_vector_vertex(data: &[u8], pos: &mut usize) -> Option<VectorVerte
     let vertex_len = u32::from_le_bytes(data.get(*pos..*pos + 4)?.try_into().ok()?) as usize;
     *pos += 4;
     // bytemuck::cast_slice はアライメントを要求するため、フィールドを個別に読み出す
+    data.get(*pos..(*pos).checked_add(vertex_len.checked_mul(12)?)?)?;
     let mut vertex = Vec::with_capacity(vertex_len);
     for _ in 0..vertex_len {
         let x = f32::from_le_bytes(data.get(*pos..*pos + 4)?.try_into().ok()?);
@@ -210,12 +236,22 @@ fn deserialize_vector_vertex(data: &[u8], pos: &mut usize) -> Option<VectorVerte
 
     let index_len = u32::from_le_bytes(data.get(*pos..*pos + 4)?.try_into().ok()?) as usize;
     *pos += 4;
+    data.get(*pos..(*pos).checked_add(index_len.checked_mul(4)?)?)?;
     let mut index = Vec::with_capacity(index_len);
     for _ in 0..index_len {
         index.push(u32::from_le_bytes(
             data.get(*pos..*pos + 4)?.try_into().ok()?,
         ));
         *pos += 4;
+    }
+    if index
+        .iter()
+        .any(|&i| i < 2 || (i - 2) as usize >= vertex_len)
+        || vertex
+            .iter()
+            .any(|v| !v.position.iter().all(|p| p.is_finite()))
+    {
+        return None;
     }
     Some(VectorVertex { vertex, index })
 }
@@ -239,12 +275,16 @@ fn deserialize_glyph_vertex(data: &[u8]) -> Option<GlyphVertex> {
     let c = char::from_u32(u32::from_le_bytes(data.get(pos..pos + 4)?.try_into().ok()?))?;
     pos += 4;
     let h_vertex = deserialize_vector_vertex(data, &mut pos)?;
-    let v_vertex = if *data.get(pos)? == 1 {
-        pos += 1;
-        Some(deserialize_vector_vertex(data, &mut pos)?)
-    } else {
-        None
+    let flag = *data.get(pos)?;
+    pos += 1;
+    let v_vertex = match flag {
+        1 => Some(deserialize_vector_vertex(data, &mut pos)?),
+        0 => None,
+        _ => return None,
     };
+    if pos != data.len() {
+        return None;
+    }
     Some(GlyphVertex {
         c,
         h_vertex,
@@ -256,6 +296,87 @@ fn deserialize_glyph_vertex(data: &[u8]) -> Option<GlyphVertex> {
 mod tests {
     use super::*;
     use crate::VectorVertexBuilder;
+
+    #[test]
+    fn cache_identity_includes_face_order_and_ascii_role() {
+        let a = FontData {
+            font_name: "a".into(),
+            binary: vec![1, 2],
+            index: 0,
+        };
+        let b = FontData {
+            font_name: "b".into(),
+            binary: vec![3],
+            index: 0,
+        };
+        let original = fonts_hash(&[a.clone(), b.clone()], None);
+        assert_eq!(original, fonts_hash(&[a.clone(), b.clone()], None));
+        assert_ne!(original, fonts_hash(&[b.clone(), a.clone()], None));
+        assert_ne!(original, fonts_hash(std::slice::from_ref(&b), Some(&a)));
+        let mut changed = a.clone();
+        changed.index = 1;
+        assert_ne!(
+            fonts_hash(std::slice::from_ref(&a), None),
+            fonts_hash(&[changed], None)
+        );
+        let mut changed = a.clone();
+        changed.font_name = "Noto a".into();
+        assert_ne!(
+            fonts_hash(std::slice::from_ref(&a), None),
+            fonts_hash(&[changed], None)
+        );
+        let mut changed = a.clone();
+        changed.binary.push(0);
+        assert_ne!(fonts_hash(&[a], None), fonts_hash(&[changed], None));
+    }
+
+    #[test]
+    fn malformed_glyph_is_a_cache_miss() {
+        let dir = tempfile::tempdir().unwrap();
+        let cache = GlyphCache::open_path(&dir.path().join("glyph.redb")).unwrap();
+        let txn = cache.db.begin_write().unwrap();
+        {
+            let mut table = txn.open_table(GLYPH_TABLE).unwrap();
+            table.insert('A' as u32, &[0xff; 8][..]).unwrap();
+        }
+        txn.commit().unwrap();
+        assert!(
+            cache
+                .get_many(&[('A', CharWidth::Regular)])
+                .pop()
+                .unwrap()
+                .is_none()
+        );
+        // 巨大な長さでメモリを確保しないことも確認する。
+        let mut invalid_length = ('A' as u32).to_le_bytes().to_vec();
+        invalid_length.extend_from_slice(&u32::MAX.to_le_bytes());
+        assert!(deserialize_glyph_vertex(&invalid_length).is_none());
+    }
+
+    #[test]
+    fn simultaneous_converters_share_the_database() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("glyph.redb");
+        let first = GlyphCache::open_path(&path).unwrap();
+        let second = GlyphCache::open_path(&path).unwrap();
+        assert!(Arc::ptr_eq(&first.db, &second.db));
+        let glyph = GlyphVertex {
+            c: 'A',
+            h_vertex: VectorVertex {
+                vertex: vec![],
+                index: vec![],
+            },
+            v_vertex: None,
+        };
+        first.set_many(std::iter::once(&glyph));
+        assert!(
+            second
+                .get_many(&[('A', CharWidth::Regular)])
+                .pop()
+                .unwrap()
+                .is_some()
+        );
+    }
 
     #[test]
     fn cached_legacy_geometry_preserves_windfoil_curves() {

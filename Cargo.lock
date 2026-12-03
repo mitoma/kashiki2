@@ -1368,6 +1368,7 @@ dependencies = [
  "serde_json",
  "skrifa",
  "tempfile",
+ "web-time",
 ]
 
 [[package]]
@@ -1396,6 +1397,7 @@ dependencies = [
  "redb",
  "serde",
  "skrifa",
+ "tempfile",
  "thiserror 2.0.21",
  "toml",
  "ttf_overlap_remover",

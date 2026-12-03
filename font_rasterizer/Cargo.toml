@@ -37,6 +37,7 @@ phisical_layouter = { path = "../phisical_layouter" }
 ttf_overlap_remover = { path = "../ttf_overlap_remover" }
 
 [dev-dependencies]
+tempfile = { workspace = true }
 chrono = { workspace = true }
 env_logger = { workspace = true }
 serde = { workspace = true, features = ["derive"] }

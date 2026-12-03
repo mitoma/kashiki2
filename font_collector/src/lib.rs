@@ -4,7 +4,7 @@ mod name_cache;
 use std::collections::HashSet;
 use std::env::consts::OS;
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 use convert_text::PreferredLanguage;
 use log::{info, warn};
@@ -107,6 +107,12 @@ pub struct FontCollector {
     font_paths: Vec<PathBuf>,
     preffered_language: Option<PreferredLanguage>,
     name_cache: Mutex<FontNameCache>,
+    catalog: Mutex<Option<FontCatalog>>,
+}
+
+struct FontCatalog {
+    files: Vec<(PathBuf, Option<FileStamp>)>,
+    fonts: Arc<Vec<Font>>,
 }
 
 impl Default for FontCollector {
@@ -115,6 +121,7 @@ impl Default for FontCollector {
             font_paths: Vec::new(),
             preffered_language: Some(PreferredLanguage::Japanese),
             name_cache: Mutex::new(FontNameCache::default()),
+            catalog: Mutex::new(None),
         }
     }
 }
@@ -123,6 +130,7 @@ impl FontCollector {
     /// フォント名の解析結果をキャッシュするファイルを設定する。
     /// 設定しない場合でもプロセス内ではキャッシュされる。
     pub fn set_name_cache_file(&mut self, path: PathBuf) {
+        *self.catalog.get_mut().unwrap_or_else(|e| e.into_inner()) = None;
         self.name_cache
             .get_mut()
             .unwrap_or_else(|e| e.into_inner())
@@ -169,43 +177,66 @@ impl FontCollector {
         fonts
     }
 
-    fn list_fonts(&self) -> Vec<Font> {
+    fn list_fonts(&self) -> Arc<Vec<Font>> {
+        let started = web_time::Instant::now();
         let font_files = self.list_font_files();
+        let mut catalog = self.catalog.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(catalog) = catalog.as_ref()
+            && catalog.files == font_files
+            && font_files.iter().all(|(_, stamp)| stamp.is_some())
+        {
+            return catalog.fonts.clone();
+        }
         let mut cache = self.name_cache.lock().unwrap_or_else(|e| e.into_inner());
         cache.ensure_loaded(self.preffered_language);
 
         let mut fonts = Vec::new();
         let mut found_paths = HashSet::new();
-        for (font_path, stamp) in font_files {
-            let cached_names = stamp.and_then(|stamp| cache.get(&font_path, stamp).cloned());
+        let mut hits = 0;
+        for (font_path, stamp) in &font_files {
+            let stamp = *stamp;
+            let cached_names = stamp.and_then(|stamp| cache.get(font_path, stamp).cloned());
             let font_names = match (cached_names, stamp) {
-                (Some(names), _) => names,
+                (Some(names), _) => {
+                    hits += 1;
+                    names
+                }
                 (None, Some(stamp)) => {
-                    let names = font_names(&font_path, self.preffered_language);
+                    let names = font_names(font_path, self.preffered_language);
                     cache.insert(font_path.clone(), stamp, names.clone());
                     names
                 }
-                (None, None) => font_names(&font_path, self.preffered_language),
+                (None, None) => font_names(font_path, self.preffered_language),
             };
             found_paths.insert(font_path.clone());
             if font_names.is_empty() {
                 continue;
             }
-            info!("font_path:{:?}, names:{:?}", font_path, font_names);
-            fonts.push(Font::File(font_path, font_names));
+            log::debug!("font_path:{:?}, names:{:?}", font_path, font_names);
+            fonts.push(Font::File(font_path.clone(), font_names));
         }
         cache.retain(&found_paths);
         cache.save_if_dirty(self.preffered_language);
+        info!(
+            "フォント一覧: {} files, {hits} cache hits, {:?}",
+            font_files.len(),
+            started.elapsed()
+        );
+        let fonts = Arc::new(fonts);
+        *catalog = Some(FontCatalog {
+            files: font_files,
+            fonts: fonts.clone(),
+        });
         fonts
     }
 
     pub fn list_font_names(&self) -> Vec<String> {
         let mut font_names = self
             .list_fonts()
-            .into_iter()
+            .iter()
             .flat_map(|font| match font {
-                Font::File(_path, names) => names,
-                Font::InMemory(_id, names) => names,
+                Font::File(_path, names) => names.iter().cloned(),
+                Font::InMemory(_id, names) => names.iter().cloned(),
             })
             .collect::<Vec<String>>();
         font_names.sort();
@@ -391,5 +422,53 @@ mod tests {
         assert_eq!(updated_names.len(), 1);
         assert_ne!(updated_names, vec!["Cached Font Name".to_string()]);
         assert_ne!(updated_names, original_names);
+    }
+
+    #[test]
+    fn catalog_is_reused_and_tracks_font_changes() {
+        let dir = tempfile::tempdir().unwrap();
+        let font_path = dir.path().join("font.ttf");
+        std::fs::copy("../fonts/BIZUDMincho-Regular.ttf", &font_path).unwrap();
+        let mut collector = FontCollector::default();
+        collector.add_font_path(dir.path().to_path_buf());
+        let first = collector.list_fonts();
+        assert!(Arc::ptr_eq(&first, &collector.list_fonts()));
+        std::fs::copy("../fonts/NotoEmoji-Regular.ttf", &font_path).unwrap();
+        let changed = collector.list_fonts();
+        assert!(!Arc::ptr_eq(&first, &changed));
+        assert_ne!(first[0].names(), changed[0].names());
+        let added_path = dir.path().join("added.ttf");
+        std::fs::copy("../fonts/BIZUDMincho-Regular.ttf", &added_path).unwrap();
+        assert_eq!(collector.list_font_names().len(), 2);
+        std::fs::remove_file(font_path).unwrap();
+        assert_eq!(collector.list_font_names().len(), 1);
+    }
+
+    #[test]
+    #[ignore = "システムフォント一覧の cold/warm 計測用"]
+    fn font_list_cache_timings() {
+        let dir = tempfile::tempdir().unwrap();
+        let cache_path = dir.path().join("font_names.json");
+        let new_collector = || {
+            let mut collector = FontCollector::default();
+            collector.add_system_fonts();
+            collector.set_name_cache_file(cache_path.clone());
+            collector
+        };
+        let cold = new_collector();
+        let started = std::time::Instant::now();
+        let expected = cold.list_font_names();
+        let cold_time = started.elapsed();
+        let warm = new_collector();
+        let started = std::time::Instant::now();
+        assert_eq!(warm.list_font_names(), expected);
+        let warm_time = started.elapsed();
+        let started = std::time::Instant::now();
+        assert_eq!(warm.list_font_names(), expected);
+        println!(
+            "{} names: cold={cold_time:?}, disk={warm_time:?}, memory={:?}",
+            expected.len(),
+            started.elapsed()
+        );
     }
 }

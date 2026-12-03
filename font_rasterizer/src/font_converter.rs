@@ -1,8 +1,7 @@
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use font_collector::FontData;
 use harfrust::{Buffer, Direction, Font, ShapeOptions, ShaperFont, shape};
-use log::info;
 use skrifa::{
     FontRef, GlyphId, MetadataProvider,
     instance::{LocationRef, Size},
@@ -19,7 +18,7 @@ use crate::{
 };
 
 pub(crate) struct FontFaceData<'a> {
-    harfrust: Font,
+    harfrust: &'a Font,
     skrifa: FontRef<'a>,
     location: skrifa::instance::Location,
     remove_overlap: bool,
@@ -28,6 +27,8 @@ pub(crate) struct FontFaceData<'a> {
 pub(crate) struct FontVertexConverter {
     fonts: Arc<Vec<FontData>>,
     ascii_override_font: Option<FontData>,
+    shaping_fonts: Vec<OnceLock<Option<Font>>>,
+    ascii_shaping_font: OnceLock<Option<Font>>,
     #[cfg(all(feature = "cache", not(target_arch = "wasm32")))]
     cache: Option<crate::glyph_cache::GlyphCache>,
 }
@@ -35,19 +36,13 @@ pub(crate) struct FontVertexConverter {
 impl FontVertexConverter {
     pub(crate) fn new(fonts: Arc<Vec<FontData>>, ascii_override_font: Option<FontData>) -> Self {
         #[cfg(all(feature = "cache", not(target_arch = "wasm32")))]
-        let cache = {
-            let fonts = if let Some(ascii_override_font) = &ascii_override_font {
-                let mut v = vec![ascii_override_font.clone()];
-                v.append(&mut (*fonts).clone());
-                Arc::new(v)
-            } else {
-                fonts.clone()
-            };
-            crate::glyph_cache::GlyphCache::open(&fonts)
-        };
+        let cache = crate::glyph_cache::GlyphCache::open(&fonts, ascii_override_font.as_ref());
+        let shaping_fonts = fonts.iter().map(|_| OnceLock::new()).collect();
         Self {
             fonts,
             ascii_override_font,
+            shaping_fonts,
+            ascii_shaping_font: OnceLock::new(),
             #[cfg(all(feature = "cache", not(target_arch = "wasm32")))]
             cache,
         }
@@ -55,13 +50,13 @@ impl FontVertexConverter {
 
     fn is_remove_outline_fontname(fontname: &str) -> bool {
         // Noto 系の文字を全部オーバーラップ除去対象にしてみる
-        // TODO おそらくひたすら遅くなるはずなのでオーバーラップ除去処理結果をキャッシュする実装を追加したい
-        //["Noto Emoji Regular"].contains(&fontname)
         fontname.contains("Noto")
     }
 
-    fn font_data_to_font_face(font_data: &'_ FontData) -> Option<FontFaceData<'_>> {
-        let harfrust = Font::new(font_data.binary.clone(), font_data.index)?;
+    fn font_data_to_font_face<'a>(
+        font_data: &'a FontData,
+        harfrust: &'a Font,
+    ) -> Option<FontFaceData<'a>> {
         let skrifa = FontRef::from_index(&font_data.binary, font_data.index).ok()?;
 
         // variable font の際に wght を Noto 系の Regular で指定されがちな 400 に指定する
@@ -70,12 +65,11 @@ impl FontVertexConverter {
         let axes = skrifa.axes();
         let location = if axes.iter().any(|a| a.tag() == skrifa::Tag::new(b"wght")) {
             for axis in axes.iter() {
-                info!("variation: {}={}", axis.tag(), axis.default_value());
+                log::debug!("variation: {}={}", axis.tag(), axis.default_value());
             }
-            info!("set weight");
+            log::debug!("set weight");
             axes.location([("wght", 400.0f32)])
         } else {
-            info!("not variable");
             axes.location::<&[(&str, f32)]>(&[])
         };
 
@@ -87,17 +81,23 @@ impl FontVertexConverter {
         })
     }
 
-    fn font_faces(&'_ self) -> Vec<FontFaceData<'_>> {
+    fn font_faces(&'_ self) -> impl Iterator<Item = FontFaceData<'_>> {
         self.fonts
             .iter()
-            .filter_map(Self::font_data_to_font_face)
-            .collect::<Vec<_>>()
+            .zip(&self.shaping_fonts)
+            .filter_map(|(data, font)| {
+                let font = font.get_or_init(|| Font::new(data.binary.clone(), data.index));
+                Self::font_data_to_font_face(data, font.as_ref()?)
+            })
     }
 
     fn ascii_override_font_face(&'_ self) -> Option<FontFaceData<'_>> {
-        self.ascii_override_font
-            .as_ref()
-            .and_then(Self::font_data_to_font_face)
+        self.ascii_override_font.as_ref().and_then(|data| {
+            let font = self
+                .ascii_shaping_font
+                .get_or_init(|| Font::new(data.binary.clone(), data.index));
+            Self::font_data_to_font_face(data, font.as_ref()?)
+        })
     }
 
     fn glyph_ids_for_font_face(ff: &FontFaceData, c: char) -> Option<CharGlyphIds> {
@@ -105,7 +105,7 @@ impl FontVertexConverter {
         let mut buf = Buffer::new();
         buf.set_direction(Direction::TopToBottom);
         buf.push_str(&c.to_string());
-        let shaper_font = ShaperFont::new(&ff.harfrust);
+        let shaper_font = ShaperFont::new(ff.harfrust);
         shape(&shaper_font, &mut buf, ShapeOptions::default()).unwrap();
         //let vertical_glyph_buffer = buf;
         let vertical_glyph_id = GlyphId::new(buf.glyph_infos()[0].glyph_id);
@@ -144,23 +144,42 @@ impl FontVertexConverter {
         c: char,
         width: CharWidth,
     ) -> Result<GlyphVertex, FontRasterizerError> {
-        // キャッシュヒット時はそのまま返す
+        self.convert_chars(&[(c, width)])
+            .pop()
+            .expect("one character")
+    }
+
+    pub(crate) fn convert_chars(
+        &self,
+        chars: &[(char, CharWidth)],
+    ) -> Vec<Result<GlyphVertex, FontRasterizerError>> {
         #[cfg(all(feature = "cache", not(target_arch = "wasm32")))]
-        if let Some(cache) = &self.cache
-            && let Some(glyph) = cache.get(c, width)
-        {
-            return Ok(glyph);
-        }
-
-        let result = self.convert_inner(c, width)?;
-
-        // コンバート結果をキャッシュに保存
+        let cached = self.cache.as_ref().map(|cache| cache.get_many(chars));
+        #[cfg(not(all(feature = "cache", not(target_arch = "wasm32"))))]
+        let cached: Option<Vec<Option<GlyphVertex>>> = None;
+        let cached = cached.unwrap_or_else(|| chars.iter().map(|_| None).collect());
+        #[cfg(all(feature = "cache", not(target_arch = "wasm32")))]
+        let mut missing = Vec::new();
+        let result = chars
+            .iter()
+            .zip(cached)
+            .enumerate()
+            .map(|(i, (&(c, width), cached))| {
+                if let Some(glyph) = cached {
+                    return Ok(glyph);
+                }
+                #[cfg(not(all(feature = "cache", not(target_arch = "wasm32"))))]
+                let _ = i;
+                #[cfg(all(feature = "cache", not(target_arch = "wasm32")))]
+                missing.push(i);
+                self.convert_inner(c, width)
+            })
+            .collect::<Vec<_>>();
         #[cfg(all(feature = "cache", not(target_arch = "wasm32")))]
         if let Some(cache) = &self.cache {
-            cache.set(&result, width);
+            cache.set_many(missing.into_iter().filter_map(|i| result[i].as_ref().ok()));
         }
-
-        Ok(result)
+        result
     }
 
     fn convert_inner(&self, c: char, width: CharWidth) -> Result<GlyphVertex, FontRasterizerError> {
@@ -304,6 +323,73 @@ mod test {
 
     const FONT_DATA: &[u8] = include_bytes!("../../fonts/BIZUDMincho-Regular.ttf");
     const EMOJI_FONT_DATA: &[u8] = include_bytes!("../../fonts/NotoEmoji-Regular.ttf");
+
+    #[cfg(all(feature = "cache", not(target_arch = "wasm32")))]
+    #[test]
+    fn cached_characters_skip_conversion_after_reopen() {
+        use crate::{char_width_calcurator::CharWidth, glyph_cache::GlyphCache};
+        use std::{sync::OnceLock, time::Instant};
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("glyph.redb");
+        let font = FontCollector::default()
+            .convert_font(FONT_DATA.to_vec(), None)
+            .unwrap();
+        let new_converter = || FontVertexConverter {
+            fonts: Arc::new(vec![font.clone()]),
+            ascii_override_font: None,
+            shaping_fonts: vec![OnceLock::new()],
+            ascii_shaping_font: OnceLock::new(),
+            cache: Some(GlyphCache::open_path(&path).unwrap()),
+        };
+        let chars = ('!'..='~')
+            .chain("あいうえおアイウエオ。「」、ー亜腕漢字日本語".chars())
+            .map(|c| (c, CharWidth::Regular))
+            .collect::<Vec<_>>();
+        let converter = new_converter();
+        let started = Instant::now();
+        let cold = converter
+            .convert_chars(&chars)
+            .into_iter()
+            .collect::<Result<Vec<_>, _>>()
+            .unwrap();
+        let cold_time = started.elapsed();
+        assert!(converter.shaping_fonts[0].get().is_some());
+        drop(converter);
+
+        let converter = new_converter();
+        let started = Instant::now();
+        // 幅は配置だけに影響し、輪郭は共通。
+        let wide = chars
+            .iter()
+            .map(|&(c, _)| (c, CharWidth::Wide))
+            .collect::<Vec<_>>();
+        let warm = converter
+            .convert_chars(&wide)
+            .into_iter()
+            .collect::<Result<Vec<_>, _>>()
+            .unwrap();
+        let warm_time = started.elapsed();
+        assert!(
+            converter.shaping_fonts[0].get().is_none(),
+            "cache hits must not initialize the font shaper"
+        );
+        for (cold, warm) in cold.iter().zip(warm) {
+            assert_eq!(cold.c, warm.c);
+            assert_eq!(cold.h_vertex.curves(), warm.h_vertex.curves());
+            assert_eq!(
+                cold.v_vertex.as_ref().map(|v| v.curves()),
+                warm.v_vertex.as_ref().map(|v| v.curves())
+            );
+        }
+        println!(
+            "{} glyphs: cold={cold_time:?}, warm={warm_time:?}",
+            chars.len()
+        );
+        let mixed = converter.convert_chars(&[('A', CharWidth::Regular), ('新', CharWidth::Wide)]);
+        assert!(mixed.iter().all(Result::is_ok));
+        assert!(converter.shaping_fonts[0].get().is_some());
+    }
 
     #[test]
     fn get_char_glyph_ids_test() {

@@ -768,12 +768,18 @@ impl RenderState {
         &mut self,
     ) -> Result<RenderTargetResponse, SurfaceAcquireError> {
         record_start_of_phase("render 0: append glyph");
+        let mut chars = std::collections::HashSet::new();
         while let Ok(s) = self.ui_string_receiver.try_recv() {
-            let _ = self.glyph_vertex_buffer.append_chars(
+            chars.extend(s.chars());
+        }
+        if !chars.is_empty()
+            && let Err(e) = self.glyph_vertex_buffer.append_chars(
                 self.context.device(),
                 self.context.queue(),
-                s.chars().collect(),
-            );
+                chars,
+            )
+        {
+            warn!("グリフの登録に失敗: {e}");
         }
 
         record_start_of_phase("render 0: append svg");

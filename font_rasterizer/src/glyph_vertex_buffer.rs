@@ -89,11 +89,20 @@ impl GlyphVertexBuffer {
         debug!("chars:{:?}", chars);
 
         // char を全て Glyph 情報に変換する
-        let mut glyphs = chars
+        let chars = chars
             .iter()
-            .flat_map(|c| {
-                let width = self.char_width_calculator.get_width(*c);
-                self.font_vertex_converter.convert(*c, width)
+            .map(|c| (*c, self.char_width_calculator.get_width(*c)))
+            .collect::<Vec<_>>();
+        let mut glyphs = self
+            .font_vertex_converter
+            .convert_chars(&chars)
+            .into_iter()
+            .filter_map(|result| match result {
+                Ok(glyph) => Some(glyph),
+                Err(e) => {
+                    log::debug!("グリフの登録をスキップ: {e}");
+                    None
+                }
             })
             .collect::<Vec<_>>();
 

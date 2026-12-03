@@ -175,7 +175,7 @@ Legacy の描画実装・専用シェーダー・頂点/インデックス GPU �
 
 `RasterizerPipeline::new` と `RasterizerRenderrer::new` は常に Windfoil を使用します。
 PNG 出力には `render_vector_vertex_to_png` またはその非同期版を使用します。
-字形と SVG の CPU 側の三角形データおよび字形キャッシュ形式は維持し、輪郭辺から曲線を復元します。
+字形と SVG の CPU 側の三角形データは維持し、輪郭辺から曲線を復元します。
 GPU 曲線バッファは字形・SVG の登録時に生成し、失敗は登録元へ返します。
 WebAssembly でも storage buffer を使用できる WebGPU の default limits を要求します。
 
@@ -184,6 +184,32 @@ GPU 回帰テストは通常のテストでは無効化されているため、�
 ```powershell
 cargo test -p font_rasterizer windfoil_ --lib -- --include-ignored
 cargo test -p font_rasterizer --features cache cached_legacy_geometry_preserves_windfoil_curves --lib
+```
+
+#### フォントキャッシュ
+
+ネイティブ版の `cache` feature（炊紙では有効）は、表示に必要になった文字の輪郭変換結果を
+`cache_dir/kashikishi/glyph_cache_*.redb` にバイナリで永続化します。
+ASCII・かな・第一水準漢字を含め文字種による制限はありません。
+起動時に全字種を事前生成する方式ではなく、初めて使う文字だけを計算します。
+縦書き専用グリフも保存し、GPU バッファは起動ごとに再構築します。
+WebAssembly と feature 無効時は従来どおり必要時に変換します。
+
+同一フレームの文字要求をまとめ、キャッシュも一括読み取り・一括コミットします。
+シェーピング用フォントはキャッシュミス時にだけ初期化し、文字ごとのフォント全体の複製を避けます。
+キャッシュの識別にはフォント本体・順序・face index・名前・ASCII 上書きの有無・
+輪郭デバッグ設定・形式バージョンを含めます。変換ロジックや保存形式を変える際は
+`font_rasterizer/src/glyph_cache.rs` の `CACHE_VERSION` を更新してください。
+旧キャッシュは再利用せず、破損エントリや I/O エラーは警告を記録して通常の変換に戻します。
+`--clear-glyph-cache` で旧形式を含むグリフキャッシュを削除できます。
+
+2026-12-03 の Windows 開発ビルドで、ASCII・かな・記号・漢字の116字は
+初回変換・保存が約255ms、DBを開き直した後の再利用が約7msでした。
+DBオープン・GPU転送・描画・起動全体の時間を含まない参考値です。
+再利用時にシェーピング用フォントが初期化されないことと、縦横の曲線が一致することもテストしています。
+
+```powershell
+cargo test -p font_rasterizer --features cache cached_characters_skip_conversion_after_reopen -- --nocapture
 ```
 
 ### text_buffer（テキスト管理）
@@ -199,6 +225,20 @@ cargo test -p font_rasterizer --features cache cached_legacy_geometry_preserves_
 - **パス**: `font_collector/`
 - **役割**: システムフォントの検索と収集
 - **機能**: OS別フォントの自動検出とロード
+
+炊紙は `cache_dir/kashikishi/font_names.json` にフォント名の解析結果を保存します。
+パス・サイズ・更新時刻で検証するため、追加・削除・更新されたフォントは次の一覧取得で反映されます。
+同一プロセス内ではファイル一覧とスタンプが同じなら解析済みカタログも共有します。
+各フォント名のログは DEBUG、一括取得の時間とキャッシュヒット数は INFO に出力します。
+名前抽出方法を変更する際は `font_collector/src/name_cache.rs` の `CACHE_VERSION` を更新してください。
+
+Windows のシステムフォント220名の計測例は、初回約262ms、別コレクターによる
+ディスクキャッシュ再利用が約17ms、同一コレクターでの再取得が約1msでした。
+フォント数やファイルシステムキャッシュによって変わります。
+
+```powershell
+cargo test -p font_collector font_list_cache_timings -- --ignored --nocapture
+```
 
 ### stroke_parser（入力解析）
 - **パス**: `stroke_parser/`

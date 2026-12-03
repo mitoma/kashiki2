@@ -10,6 +10,7 @@ doctest = false # Enable when adding doctests.
 
 [dependencies]
 log = { workspace = true }
+web-time = { workspace = true }
 skrifa = { workspace = true }
 read-fonts = { workspace = true }
 dirs = { workspace = true }
