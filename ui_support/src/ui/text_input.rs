@@ -108,6 +108,10 @@ impl Model for TextInput {
         self.layout.focus_position()
     }
 
+    fn ime_cursor_area(&self) -> Option<crate::layout_engine::ImeCursorArea> {
+        self.layout.ime_cursor_area()
+    }
+
     fn set_rotation(&mut self, rotation: Quat) {
         self.layout.set_rotation(rotation);
     }

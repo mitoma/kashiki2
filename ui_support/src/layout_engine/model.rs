@@ -15,6 +15,24 @@ use crate::{
     ui_context::{CharEasingsPreset, HighlightMode, UiContext},
 };
 
+/// IME 候補ウィンドウの位置合わせに使うキャレット領域。
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ImeCursorArea {
+    /// キャレットを囲む四隅（ワールド座標）
+    pub corners: [Vec3; 4],
+    /// 投影後に加える物理ピクセル単位のずれ（右・下が正）
+    pub screen_offset: Vec2,
+}
+
+impl ImeCursorArea {
+    pub fn new(corners: [Vec3; 4]) -> Self {
+        Self {
+            corners,
+            screen_offset: Vec2::ZERO,
+        }
+    }
+}
+
 #[derive(Debug, Default, Clone, Copy, PartialEq, Serialize)]
 pub enum ModelBorder {
     #[default]
@@ -208,6 +226,10 @@ pub trait Model {
     fn last_position(&self) -> Vec3;
     // position はモデルの中心位置を指すのに対し、focus_position はモデル中、カメラがフォーカスすべき位置を返す
     fn focus_position(&self) -> Vec3;
+    /// 入力中のキャレットを囲む領域を返す。
+    fn ime_cursor_area(&self) -> Option<ImeCursorArea> {
+        None
+    }
     // モデルの回転を設定する
     fn set_rotation(&mut self, rotation: Quat);
     // モデルの回転を返す

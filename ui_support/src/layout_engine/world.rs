@@ -1,6 +1,12 @@
 use std::collections::HashSet;
 
+use glam::{Vec2, Vec3};
+use stroke_parser::Action;
 use text_buffer::action::EditorOperation;
+use winit::{
+    dpi::{PhysicalPosition, PhysicalSize},
+    window::ImeRequestData,
+};
 
 use font_rasterizer::{
     context::WindowSize, glyph_instances::GlyphInstances, glyph_vertex_buffer::Direction,
@@ -15,7 +21,7 @@ use crate::{
 
 use crate::{
     camera::{Camera, CameraAdjustment, CameraOperation},
-    layout_engine::{Model, ModelOperation, WorldLayout},
+    layout_engine::{ImeCursorArea, Model, ModelOperation, WorldLayout},
 };
 
 // 画面全体を表す
@@ -37,6 +43,20 @@ pub trait World {
     // この World にいくつモデルを配置されているかを返す
     fn model_length(&self) -> usize;
     fn focus(&self) -> usize;
+    /// フォーカス中の入力先のキャレット領域（アニメーション後の目標位置）。
+    /// モーダル表示中は最前面を優先する。
+    fn ime_cursor_area(&self) -> Option<ImeCursorArea> {
+        None
+    }
+    /// フォーカス中のキャレットの中心位置を返す。
+    fn cursor_position(&self) -> Option<Vec3> {
+        self.ime_cursor_area()
+            .map(|area| area.corners.into_iter().sum::<Vec3>() / 4.0)
+    }
+    /// キャレット領域を物理ピクセルに投影する。入力先がなければ従来の配置を使う。
+    fn ime_request(&self, window_size: WindowSize) -> ImeRequestData {
+        ime_request_for_area(self.ime_cursor_area(), self.camera(), window_size)
+    }
     fn split(&mut self, direction: Direction, other_model: usize) -> Result<(), SplitError>;
     fn look_other_pane(&mut self);
     // フォーカス中の文書（分割中はフォーカス側 Pane の文書）を指定の文書に切り替える
@@ -99,6 +119,87 @@ pub trait World {
     fn move_to_position(&mut self, x_ratio: f32, y_ratio: f32);
 }
 
+pub(super) fn ime_request_for_area(
+    area: Option<ImeCursorArea>,
+    camera: &Camera,
+    window_size: WindowSize,
+) -> ImeRequestData {
+    area.and_then(|area| {
+        project_ime_cursor_area(area, camera.build_view_projection_matrix(), window_size)
+    })
+    .unwrap_or_else(|| crate::ime_request_data(window_size))
+}
+
+/// 変換中は入力開始時のキャレット領域をワールド座標で保持する。
+///
+/// 未確定文字列に合わせて候補ウィンドウが動くと選びにくいため、変換が終わるまで開始位置を使う。
+/// 画面座標ではなくワールド座標で保持するので、カメラが動いても開始位置の文字に追従する。
+#[derive(Debug, Default)]
+pub struct ImeCursorAnchor {
+    area: Option<ImeCursorArea>,
+}
+
+impl ImeCursorAnchor {
+    /// アクションを World に適用する前に呼ぶ。
+    pub fn observe(&mut self, action: &Action, world: &dyn World) {
+        match action {
+            Action::ImePreedit(value, _) if !value.is_empty() => {
+                if self.area.is_none() {
+                    self.area = world.ime_cursor_area();
+                }
+            }
+            Action::ImePreedit(..)
+            | Action::ImeInput(_)
+            | Action::ImeEnable
+            | Action::ImeDisable => {
+                self.area = None;
+            }
+            _ => {}
+        }
+    }
+
+    pub fn ime_request(&self, world: &dyn World, window_size: WindowSize) -> ImeRequestData {
+        ime_request_for_area(
+            self.area.or_else(|| world.ime_cursor_area()),
+            world.camera(),
+            window_size,
+        )
+    }
+}
+
+fn project_ime_cursor_area(
+    area: ImeCursorArea,
+    view_projection: glam::Mat4,
+    window_size: WindowSize,
+) -> Option<ImeRequestData> {
+    if window_size.width == 0 || window_size.height == 0 {
+        return None;
+    }
+    let viewport = Vec2::new(window_size.width as f32, window_size.height as f32);
+    let mut min = Vec2::splat(f32::INFINITY);
+    let mut max = Vec2::splat(f32::NEG_INFINITY);
+    for corner in area.corners {
+        let clip = view_projection * corner.extend(1.0);
+        if !clip.is_finite() || clip.w <= 0.0 {
+            return None;
+        }
+        let point = Vec2::new(clip.x / clip.w + 1.0, 1.0 - clip.y / clip.w) * viewport / 2.0;
+        if !point.is_finite() {
+            return None;
+        }
+        min = min.min(point);
+        max = max.max(point);
+    }
+    min += area.screen_offset;
+    max += area.screen_offset;
+    min = min.clamp(Vec2::ZERO, viewport).floor();
+    max = max.clamp(Vec2::ZERO, viewport).ceil();
+    Some(ImeRequestData::default().with_cursor_area(
+        PhysicalPosition::new(min.x as f64, min.y as f64).into(),
+        PhysicalSize::new((max.x - min.x) as f64, (max.y - min.y) as f64).into(),
+    ))
+}
+
 pub enum RemovedModelType {
     Modal,
     Normal,
@@ -120,4 +221,88 @@ pub enum SwitchModelError {
     InvalidModel(usize),
     #[error("モーダル表示中は文書を切り替えられません")]
     ModalOpen,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use glam::Mat4;
+    use winit::dpi::{Position, Size};
+
+    fn area(left: f32, top: f32, right: f32, bottom: f32) -> ImeCursorArea {
+        ImeCursorArea::new([
+            Vec3::new(left, top, 0.0),
+            Vec3::new(right, top, 0.0),
+            Vec3::new(right, bottom, 0.0),
+            Vec3::new(left, bottom, 0.0),
+        ])
+    }
+
+    #[test]
+    fn ime_projection_uses_physical_pixels_and_inverts_y() {
+        let corners = area(-0.5, 0.5, 0.0, 0.0);
+        for (width, height) in [(800, 600), (1600, 1200)] {
+            let request =
+                project_ime_cursor_area(corners, Mat4::IDENTITY, WindowSize::new(width, height))
+                    .unwrap();
+            assert_eq!(
+                request.cursor_area,
+                Some((
+                    Position::Physical(PhysicalPosition::new(
+                        (width / 4) as i32,
+                        (height / 4) as i32
+                    )),
+                    Size::Physical(PhysicalSize::new(width / 4, height / 4)),
+                ))
+            );
+        }
+        let moved = project_ime_cursor_area(
+            corners,
+            Mat4::from_translation(Vec3::new(0.5, -0.5, 0.0)),
+            WindowSize::new(800, 600),
+        )
+        .unwrap();
+        assert_eq!(
+            moved.cursor_area.unwrap().0,
+            Position::Physical(PhysicalPosition::new(400, 300))
+        );
+        let offset = project_ime_cursor_area(
+            ImeCursorArea {
+                screen_offset: Vec2::new(10.0, 0.0),
+                ..corners
+            },
+            Mat4::IDENTITY,
+            WindowSize::new(800, 600),
+        )
+        .unwrap();
+        assert_eq!(
+            offset.cursor_area.unwrap().0,
+            Position::Physical(PhysicalPosition::new(210, 150))
+        );
+    }
+
+    #[test]
+    fn ime_projection_clamps_edges_and_rejects_invalid_projection() {
+        let size = WindowSize::new(800, 600);
+        let request =
+            project_ime_cursor_area(area(-2.0, 2.0, 0.0, 0.0), Mat4::IDENTITY, size).unwrap();
+        assert_eq!(
+            request.cursor_area,
+            Some((
+                Position::Physical(PhysicalPosition::new(0, 0)),
+                Size::Physical(PhysicalSize::new(400, 300)),
+            ))
+        );
+        let corners = area(-0.5, 0.5, 0.0, 0.0);
+        for matrix in [
+            Mat4::ZERO,
+            -Mat4::IDENTITY,
+            Mat4::from_cols_array(&[f32::NAN; 16]),
+        ] {
+            assert!(project_ime_cursor_area(corners, matrix, size).is_none());
+        }
+        assert!(
+            project_ime_cursor_area(corners, Mat4::IDENTITY, WindowSize::new(0, 600)).is_none()
+        );
+    }
 }

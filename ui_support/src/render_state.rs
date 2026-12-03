@@ -731,6 +731,13 @@ impl RenderState {
         self.simple_state_callback.action(&self.context, action)
     }
 
+    pub(crate) fn ime_request(&self) -> InputResult {
+        self.simple_state_callback
+            .ime_request(&self.context)
+            .map(InputResult::SendImeRequest)
+            .unwrap_or(InputResult::Noop)
+    }
+
     pub(crate) fn update(&mut self) {
         self.simple_state_callback.update(&self.context);
         self.context.finish_update();

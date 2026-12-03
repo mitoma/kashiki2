@@ -7,7 +7,7 @@ use ui_support::{
     action_recorder::{ActionRecordRepository, ActionRecorder},
     camera::CameraAdjustment,
     layout_engine::{DefaultWorld, Model, ModelOperation, World},
-    ui::{ImeInput, TextEdit},
+    ui::TextEdit,
     ui_context::CharEasingsPreset,
 };
 
@@ -16,7 +16,6 @@ pub(crate) struct Callback {
     action_processor_store: ActionProcessorStore,
     recorder: ActionRecorder,
     easing_preset: CharEasingsPreset,
-    ime: ImeInput,
 }
 
 impl Callback {
@@ -38,7 +37,6 @@ impl Callback {
             action_processor_store,
             recorder,
             easing_preset,
-            ime: ImeInput::default(),
         }
     }
 }
@@ -59,7 +57,6 @@ impl SimpleStateCallback for Callback {
     fn update(&mut self, context: &ui_support::ui_context::UiContext) {
         self.recorder.replay(context);
         self.world.update(context);
-        self.ime.update(context);
         self.world
             .look_current(CameraAdjustment::FitBothAndCentering);
     }
@@ -92,16 +89,16 @@ impl SimpleStateCallback for Callback {
             }
             Action::ImeInput(value) => {
                 context.register_string(value.clone());
-                self.ime
-                    .apply_ime_event(&Action::ImeInput(value.clone()), context);
+                self.world
+                    .model_operation(&ModelOperation::SetPreedit(None));
                 self.world
                     .editor_operation(&EditorOperation::InsertString(value));
                 InputResult::InputConsumed
             }
             Action::ImePreedit(value, position) => {
                 context.register_string(value.clone());
-                self.ime
-                    .apply_ime_event(&Action::ImePreedit(value, position), context);
+                self.world
+                    .model_operation(&ModelOperation::SetPreedit(Some((value, position))));
                 InputResult::InputConsumed
             }
             Action::ImeEnable => InputResult::Noop,
@@ -111,9 +108,7 @@ impl SimpleStateCallback for Callback {
     }
 
     fn render(&'_ mut self) -> ui_support::RenderData<'_> {
-        let mut world_instances = self.world.glyph_instances();
-        let mut ime_instances = self.ime.get_instances();
-        world_instances.append(&mut ime_instances);
+        let world_instances = self.world.glyph_instances();
         ui_support::RenderData::single_batch(
             self.world.camera(),
             world_instances,

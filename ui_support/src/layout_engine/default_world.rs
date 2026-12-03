@@ -562,6 +562,14 @@ impl World for DefaultWorld {
         &self.camera
     }
 
+    fn ime_cursor_area(&self) -> Option<crate::layout_engine::ImeCursorArea> {
+        if let Some(modal) = self.modal_models.last() {
+            modal.model.ime_cursor_area()
+        } else {
+            self.models.get(self.focus)?.ime_cursor_area()
+        }
+    }
+
     fn glyph_instances(&self) -> Vec<&GlyphInstances> {
         self.glyph_instances_inner()
     }
@@ -1068,6 +1076,65 @@ impl WorldLayout {
 mod font_change_tests {
     use super::*;
     use crate::easing_value::EasingPointN;
+    use crate::layout_engine::{ImeCursorAnchor, world::ime_request_for_area};
+
+    #[test]
+    fn ime_cursor_follows_split_focus_and_top_modal_input() {
+        let mut world = split_test_world();
+        assert!(world.cursor_position().is_none());
+        for (index, model) in world.models.iter_mut().enumerate() {
+            *model = Box::new(crate::ui::TextEdit::with_test_caret(Vec3::new(
+                index as f32 * 10.0,
+                0.0,
+                0.0,
+            )));
+        }
+        world.split(Direction::Vertical, 2).unwrap();
+        assert!(world.cursor_position().is_some());
+        assert_eq!(world.ime_cursor_area(), world.models[0].ime_cursor_area());
+        world.look_other_pane();
+        assert_eq!(world.ime_cursor_area(), world.models[2].ime_cursor_area());
+        let mut modal = crate::ui::StackLayout::new(Direction::Horizontal);
+        modal.add_model(Box::new(crate::ui::TextEdit::with_test_caret(Vec3::ZERO)));
+        modal.add_model(Box::new(crate::ui::TextEdit::with_test_caret(Vec3::X)));
+        modal.set_focus_model_index(1, false);
+        let expected = modal.models()[1].ime_cursor_area();
+        assert_ne!(expected, modal.models()[0].ime_cursor_area());
+        world.add_modal(Box::new(modal));
+        assert_eq!(world.ime_cursor_area(), expected);
+        world.add_modal(Box::new(crate::ui::TextEdit::default()));
+        assert!(world.cursor_position().is_none());
+        world.remove_current();
+        assert_eq!(world.ime_cursor_area(), expected);
+        world.remove_current();
+        assert_eq!(world.ime_cursor_area(), world.models[2].ime_cursor_area());
+    }
+
+    #[test]
+    fn ime_anchor_keeps_start_caret_until_composition_ends() {
+        let mut world = DefaultWorld::new(WindowSize::new(800, 600));
+        world.add(Box::new(crate::ui::TextEdit::with_test_caret(Vec3::ZERO)));
+        let start = world.ime_cursor_area().unwrap();
+        let size = WindowSize::new(800, 600);
+        let mut anchor = ImeCursorAnchor::default();
+        let preedit = |value: &str| stroke_parser::Action::ImePreedit(value.to_string(), None);
+
+        anchor.observe(&preedit("か"), &world);
+        // 変換中にキャレットが進んでも開始位置を使う
+        world.models[0] = Box::new(crate::ui::TextEdit::with_test_caret(Vec3::X * 3.0));
+        anchor.observe(&preedit("かな"), &world);
+        assert_eq!(
+            anchor.ime_request(&world, size),
+            ime_request_for_area(Some(start), &world.camera, size)
+        );
+        assert_ne!(anchor.ime_request(&world, size), world.ime_request(size));
+
+        anchor.observe(&preedit(""), &world);
+        assert_eq!(anchor.ime_request(&world, size), world.ime_request(size));
+        anchor.observe(&preedit("か"), &world);
+        anchor.observe(&stroke_parser::Action::ImeInput("仮".into()), &world);
+        assert_eq!(anchor.ime_request(&world, size), world.ime_request(size));
+    }
 
     fn split_test_world() -> DefaultWorld {
         split_test_world_with(&[(12.0, 8.0), (30.0, 5.0), (6.0, 20.0)])

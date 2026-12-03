@@ -1,6 +1,5 @@
 mod card;
 mod file_chooser;
-mod ime_input;
 mod select_option;
 mod selectbox;
 mod single_line;
@@ -14,7 +13,6 @@ use std::{cmp::Ordering, sync::mpsc::Receiver};
 
 pub use card::{Card, CardAnchor};
 pub use file_chooser::FileChooser;
-pub use ime_input::ImeInput;
 pub use select_option::SelectOption;
 pub use selectbox::SelectBox;
 pub use single_line::SingleLine;
