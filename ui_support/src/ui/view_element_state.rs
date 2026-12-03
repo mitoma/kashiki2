@@ -882,40 +882,22 @@ impl CaretStates {
         &mut self,
         update_environment: bool,
         model_attribuetes: &ModelAttributes,
-        char_width_calcurator: &CharWidthCalculator,
         text_context: &TextContext,
     ) {
+        let rotation = caret_rotation(text_context);
         // update caret
         if let Some((c, i)) = self.main_caret.as_mut() {
             if !update_environment && !i.in_animation() {
                 //
             } else if let Some(instance) = self.instances.get_mut(&(*c).into()) {
-                update_instance(
-                    instance,
-                    i,
-                    model_attribuetes,
-                    calc_rotation(
-                        caret_char(c.caret_type),
-                        text_context,
-                        char_width_calcurator,
-                    ),
-                );
+                update_instance(instance, i, model_attribuetes, rotation);
             }
         }
         if let Some((c, i)) = self.mark.as_mut() {
             if !update_environment && !i.in_animation() {
                 //
             } else if let Some(instance) = self.instances.get_mut(&(*c).into()) {
-                update_instance(
-                    instance,
-                    i,
-                    model_attribuetes,
-                    calc_rotation(
-                        caret_char(c.caret_type),
-                        text_context,
-                        char_width_calcurator,
-                    ),
-                );
+                update_instance(instance, i, model_attribuetes, rotation);
             }
         }
 
@@ -927,12 +909,7 @@ impl CaretStates {
         for (id, (c, i)) in self.removed_carets.iter_mut() {
             let caret_char = caret_char(c.caret_type);
             if let Some(instance) = self.instances.get_mut_retired(caret_char, id) {
-                update_instance(
-                    instance,
-                    i,
-                    model_attribuetes,
-                    calc_rotation(caret_char, text_context, char_width_calcurator),
-                );
+                update_instance(instance, i, model_attribuetes, rotation);
             }
         }
     }
@@ -996,6 +973,15 @@ fn update_instance(
     instance.rotation = match char_rotation {
         Some(r) => model_attribuetes.rotation * r,
         None => model_attribuetes.rotation,
+    }
+}
+
+// キャレットは幅を持たない縦棒の SVG なので、縦書きでは文字幅によらず常に横向きに回転する
+#[inline]
+fn caret_rotation(text_context: &TextContext) -> Option<Quat> {
+    match text_context.direction {
+        Direction::Horizontal => None,
+        Direction::Vertical => Some(Quat::from_axis_angle(Vec3::Z, -90.0f32.to_radians())),
     }
 }
 

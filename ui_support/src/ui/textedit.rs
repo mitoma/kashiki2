@@ -40,12 +40,9 @@ use crate::{
     ui_context::{HighlightMode, TextContext},
 };
 
-use super::{
-    caret_char,
-    view_element_state::{
-        BorderStates, CaretStates, CharStates, SURFACE_OUTSET, SurfaceGeometry,
-        ViewElementStateUpdateRequest, surface_corner_radius, update_model_surface_instances,
-    },
+use super::view_element_state::{
+    BorderStates, CaretStates, CharStates, SURFACE_OUTSET, SurfaceGeometry,
+    ViewElementStateUpdateRequest, surface_corner_radius, update_model_surface_instances,
 };
 
 // IME プレエディットの状態
@@ -80,6 +77,10 @@ impl PreeditState {
 
 // 縦書き時に IME 候補ウィンドウを右へずらす量（物理ピクセル）。経験的な値
 const VERTICAL_IME_SCREEN_OFFSET_X: f32 = 30.0;
+
+// キャレットは文字と文字の間に置くので幅を持たない。
+// キャレットの SVG は中心に棒を描くため、インスタンス位置がそのまま挿入位置になる。
+const CARET_WIDTH: CharWidth = CharWidth::Proportional(0.0);
 
 pub struct TextEdit {
     config: TextContext,
@@ -178,15 +179,21 @@ impl Model for TextEdit {
         let [bound_x, bound_y] = self.bound.last();
         let model_position = Vec3::from_array(self.position.last());
         let rotation = Quat::from_array(self.rotation.last());
+        // キャレットの位置は挿入位置そのものなので、行の幅（縦書きでは列の幅）だけを持つ
+        // 幅 0 の矩形を IME に伝える
         let mut local = Vec3::from_array(position) - Vec3::new(bound_x / 2.0, -bound_y / 2.0, 0.0);
-        let half = glam::Vec2::from_array(scale) * glam::Vec2::from_array(self.world_scale) / 2.0;
+        let line_size = glam::Vec2::from_array(scale) * glam::Vec2::from_array(self.world_scale);
         let mut screen_offset = glam::Vec2::ZERO;
-        if self.config.direction == Direction::Vertical {
-            // 縦書きでは候補ウィンドウが入力中の行に重ならないよう、キャレット 1 つ分と
-            // 固定のピクセル数だけ右へずらす
-            local.x += half.x * 2.0;
-            screen_offset.x = VERTICAL_IME_SCREEN_OFFSET_X;
-        }
+        let half = match self.config.direction {
+            Direction::Horizontal => glam::Vec2::new(0.0, line_size.y / 2.0),
+            Direction::Vertical => {
+                // 縦書きでは候補ウィンドウが入力中の列に重ならないよう、列 1 つ分と
+                // 固定のピクセル数だけ右へずらす
+                local.x += line_size.x;
+                screen_offset.x = VERTICAL_IME_SCREEN_OFFSET_X;
+                glam::Vec2::new(line_size.x / 2.0, 0.0)
+            }
+        };
         let corners = [
             Vec3::new(-half.x, half.y, 0.0),
             Vec3::new(half.x, half.y, 0.0),
@@ -970,10 +977,9 @@ impl TextEdit {
 
         // update caret position
         {
-            let caret_width = char_width_calcurator.get_width(caret_char(CaretType::Primary));
             let position = Self::get_adjusted_position(
                 &self.config,
-                caret_width,
+                CARET_WIDTH,
                 bound,
                 [
                     layout.column_to_legacy_units(layout.main_caret_pos.col),
@@ -988,10 +994,9 @@ impl TextEdit {
             );
         }
         if let Some(mark_pos) = layout.mark_pos {
-            let caret_width = char_width_calcurator.get_width(caret_char(CaretType::Mark));
             let position = Self::get_adjusted_position(
                 &self.config,
-                caret_width,
+                CARET_WIDTH,
                 bound,
                 [
                     layout.column_to_legacy_units(mark_pos.col),
@@ -1063,12 +1068,8 @@ impl TextEdit {
         let model_attributes = self.model_attributes();
 
         // update caret
-        self.caret_states.update_instances(
-            update_environment,
-            &model_attributes,
-            char_width_calcurator,
-            &self.config,
-        );
+        self.caret_states
+            .update_instances(update_environment, &model_attributes, &self.config);
 
         // update chars
         self.char_states.update_instances(
@@ -1277,18 +1278,22 @@ mod font_change_tests {
             let area = ime_area.corners;
             let center = area.into_iter().sum::<Vec3>() / 4.0;
             let scale = text_edit.config.instance_scale();
+            let line_size = glam::Vec2::from_array(scale) * glam::Vec2::from_array([2.0, 1.0]);
+            // キャレット位置（挿入位置）を通る、行（縦書きでは列）方向に幅 0 の矩形になる。
             // 90 度回転しているので、縦書きの右方向へのずらしはワールドの +Y になる
-            let (shift, screen_offset_x) = match direction {
-                Direction::Horizontal => (0.0, 0.0),
-                Direction::Vertical => (scale[0] * 2.0, VERTICAL_IME_SCREEN_OFFSET_X),
+            let (shift, screen_offset_x, width, height) = match direction {
+                Direction::Horizontal => (0.0, 0.0, 0.0, line_size.y),
+                Direction::Vertical => {
+                    (line_size.x, VERTICAL_IME_SCREEN_OFFSET_X, line_size.x, 0.0)
+                }
             };
             assert!((center - Vec3::new(1.0, 2.0 + shift, 0.0)).length() < 1e-5);
             assert_eq!(
                 ime_area.screen_offset,
                 glam::Vec2::new(screen_offset_x, 0.0)
             );
-            assert!(((area[1] - area[0]).length() - scale[0] * 2.0).abs() < 1e-5);
-            assert!(((area[2] - area[1]).length() - scale[1]).abs() < 1e-5);
+            assert!(((area[1] - area[0]).length() - width).abs() < 1e-5);
+            assert!(((area[2] - area[1]).length() - height).abs() < 1e-5);
 
             text_edit.position.update_duration_and_easing_func(
                 web_time::Duration::from_secs(3600),
