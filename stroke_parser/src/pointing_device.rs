@@ -67,6 +67,10 @@ impl From<&winit::event::ButtonSource> for MouseAction {
             winit::event::ButtonSource::Touch { .. } => todo!(),
             winit::event::ButtonSource::TabletTool { .. } => todo!(),
             winit::event::ButtonSource::Unknown(_) => MouseAction::Unknown,
+            _ => {
+                log::warn!("Unsupported pointer button source: {value:?}");
+                MouseAction::Unknown
+            }
         }
     }
 }

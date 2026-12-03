@@ -112,5 +112,5 @@ fn main() {
         store,
     };
 
-    let _ = event_loop.run_app(app);
+    let _ = event_loop.run_app(Box::new(app));
 }

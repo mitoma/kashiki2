@@ -3,6 +3,7 @@ use std::sync::{LazyLock, Mutex, mpsc::Sender};
 use font_collector::FontRepository;
 use stroke_parser::{Action, ActionStore, action_store_parser::parse_setting};
 use text_buffer::action::EditorOperation;
+use ui_support::layout_engine::ImeCursorAnchor;
 use ui_support::layout_engine::ModelOperation::{self, SetPreedit};
 #[cfg(target_arch = "wasm32")]
 use wasm_bindgen::prelude::*;
@@ -116,6 +117,7 @@ struct SingleCharCallback {
     world: DefaultWorld,
     store: ActionStore,
     action_processor_store: ActionProcessorStore,
+    ime_cursor_anchor: ImeCursorAnchor,
 }
 
 impl SingleCharCallback {
@@ -146,6 +148,7 @@ impl SingleCharCallback {
             world,
             store,
             action_processor_store,
+            ime_cursor_anchor: ImeCursorAnchor::default(),
         }
     }
 }
@@ -183,7 +186,15 @@ impl SimpleStateCallback for SingleCharCallback {
         }
     }
 
+    fn ime_request(&self, context: &UiContext) -> Option<winit::window::ImeRequestData> {
+        Some(
+            self.ime_cursor_anchor
+                .ime_request(&self.world, context.window_size()),
+        )
+    }
+
     fn action(&mut self, context: &UiContext, action: Action) -> InputResult {
+        self.ime_cursor_anchor.observe(&action, &self.world);
         let result = self
             .action_processor_store
             .process(&action, context, &mut self.world);

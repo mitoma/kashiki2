@@ -557,7 +557,7 @@ pub async fn run_support(support: SimpleStateSupport) {
 
     let event_loop = EventLoop::new().unwrap();
 
-    let _ = event_loop.run_app(App {
+    let _ = event_loop.run_app(Box::new(App {
         support: Some(support),
         window: None,
         attributes: None,
@@ -566,7 +566,7 @@ pub async fn run_support(support: SimpleStateSupport) {
             use std::sync::mpsc::channel;
             channel()
         },
-    });
+    }));
 }
 
 fn handle_action_result(input_result: InputResult, state: &mut RenderState) -> Option<InputResult> {
