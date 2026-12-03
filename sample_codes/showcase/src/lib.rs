@@ -3,7 +3,7 @@ use std::sync::{LazyLock, Mutex, mpsc::Sender};
 use font_collector::FontRepository;
 use stroke_parser::{Action, ActionStore, action_store_parser::parse_setting};
 use text_buffer::action::EditorOperation;
-use ui_support::layout_engine::ModelOperation;
+use ui_support::layout_engine::ModelOperation::{self, SetPreedit};
 #[cfg(target_arch = "wasm32")]
 use wasm_bindgen::prelude::*;
 
@@ -15,7 +15,7 @@ use ui_support::{
     camera::CameraAdjustment,
     layout_engine::{DefaultWorld, Model, World},
     register_default_caret, run_support,
-    ui::{ImeInput, TextEdit, caret_char},
+    ui::TextEdit,
 };
 use winit::event::WindowEvent;
 
@@ -116,7 +116,6 @@ struct SingleCharCallback {
     world: DefaultWorld,
     store: ActionStore,
     action_processor_store: ActionProcessorStore,
-    ime: ImeInput,
 }
 
 impl SingleCharCallback {
@@ -136,7 +135,6 @@ impl SingleCharCallback {
         textedit.model_operation(&ModelOperation::SetHighlightMode(HighlightMode::Markdown));
         world.add(Box::new(textedit));
         world.look_current(CameraAdjustment::FitBothAndCentering);
-        let ime = ImeInput::new();
 
         let mut action_processor_store = ActionProcessorStore::default();
         action_processor_store.add_default_system_processors();
@@ -148,7 +146,6 @@ impl SingleCharCallback {
             world,
             store,
             action_processor_store,
-            ime,
         }
     }
 }
@@ -157,8 +154,7 @@ impl SimpleStateCallback for SingleCharCallback {
     fn init(&mut self, context: &UiContext) {
         set_action_sender(context.action_sender());
 
-        context.register_string(caret_char(text_buffer::caret::CaretType::Primary).to_string());
-        context.register_string(caret_char(text_buffer::caret::CaretType::Mark).to_string());
+        context.register_string("[]".to_string());
         context.register_string(self.world.chars().into_iter().collect::<String>());
 
         register_default_caret(context);
@@ -177,7 +173,6 @@ impl SimpleStateCallback for SingleCharCallback {
 
     fn update(&mut self, context: &UiContext) {
         self.world.update(context);
-        self.ime.update(context);
     }
 
     fn input(&mut self, context: &UiContext, event: &WindowEvent) -> InputResult {
@@ -215,16 +210,17 @@ impl SimpleStateCallback for SingleCharCallback {
             }
             Action::ImeInput(value) => {
                 context.register_string(value.clone());
-                self.ime
-                    .apply_ime_event(&Action::ImeInput(value.clone()), context);
+
+                self.world.model_operation(&SetPreedit(None));
                 self.world
                     .editor_operation(&EditorOperation::InsertString(value));
                 InputResult::InputConsumed
             }
             Action::ImePreedit(value, position) => {
                 context.register_string(value.clone());
-                self.ime
-                    .apply_ime_event(&Action::ImePreedit(value, position), context);
+
+                self.world
+                    .model_operation(&SetPreedit(Some((value, position))));
                 InputResult::InputConsumed
             }
             _ => InputResult::Noop,
@@ -236,14 +232,7 @@ impl SimpleStateCallback for SingleCharCallback {
     }
 
     fn render(&'_ mut self) -> RenderData<'_> {
-        let mut batches = self.world.render_batches();
-        batches.push(ui_support::layout_engine::ModelRenderBatch {
-            surface_instances: vec![],
-            vector_instances: vec![],
-            glyph_instances: self.ime.get_instances(),
-            opacity: 1.0,
-        });
-        RenderData::from_batches(self.world.camera(), batches)
+        RenderData::from_batches(self.world.camera(), self.world.render_batches())
     }
 
     fn shutdown(&mut self, _context: &UiContext) {}
