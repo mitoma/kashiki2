@@ -199,7 +199,7 @@ mod tests {
         config.set_str("user.email", "memo@example.com").unwrap();
         assert!(memos.commit().unwrap());
         let initial = git.head().unwrap().peel_to_commit().unwrap();
-        assert_eq!(initial.author().name(), Some("Memo author"));
+        assert_eq!(initial.author().name().unwrap(), "Memo author");
         let reopened = TagbaseMemo::new(memos.root()).unwrap();
         assert!(!reopened.commit().unwrap());
         assert_eq!(git.head().unwrap().target(), Some(initial.id()));
@@ -215,8 +215,8 @@ mod tests {
         config.set_str("user.email", "").unwrap();
         assert!(memos.commit().unwrap());
         let commit = git.head().unwrap().peel_to_commit().unwrap();
-        assert_eq!(commit.author().name(), Some("kashikishi"));
-        assert_eq!(commit.author().email(), Some("kashikishi@localhost"));
+        assert_eq!(commit.author().name().unwrap(), "kashikishi");
+        assert_eq!(commit.author().email().unwrap(), "kashikishi@localhost");
     }
 
     #[test]

@@ -6,7 +6,7 @@ fn main() {
 }
 
 #[cfg(target_os = "windows")]
-#[allow(clippy::all, dead_code, nonstandard_style)]
+#[allow(clippy::all, dead_code, nonstandard_style, unused_variables)]
 mod bindings;
 
 #[cfg(target_os = "windows")]
@@ -14,12 +14,13 @@ mod windows {
 
     use std::sync::mpsc::Sender;
 
-    use crate::bindings::Windows::{
-        Security::Credentials::{KeyCredentialCreationOption, KeyCredentialManager, UI::*},
-        Win32::{FindWindowA, HWND, IUserConsentVerifierInterop, SetForegroundWindow},
+    use crate::bindings::{
+        FindWindowA, HWND, IUserConsentVerifierInterop, KeyCredentialCreationOption,
+        KeyCredentialManager, SetForegroundWindow, UserConsentVerificationResult,
+        UserConsentVerifier, UserConsentVerifierAvailability,
     };
     use pollster::FutureExt;
-    use windows_core::{Result, factory, h, s};
+    use windows_core::{PCSTR, Result, factory, h, s};
     use windows_future::IAsyncOperation;
     use winit::{
         application::ApplicationHandler,
@@ -103,8 +104,8 @@ mod windows {
                             // 100 ms sleep する
                             std::thread::sleep(std::time::Duration::from_millis(100));
                             unsafe {
-                                let hello_hwnd = FindWindowA(class_name, None);
-                                if !hello_hwnd.0.is_null() {
+                                let hello_hwnd = FindWindowA(class_name, PCSTR::null());
+                                if !hello_hwnd.is_null() {
                                     let _ = SetForegroundWindow(hello_hwnd);
                                 }
                             }
@@ -128,7 +129,7 @@ mod windows {
     }
 
     fn to_hwnd(handle: Win32WindowHandle) -> HWND {
-        HWND(handle.hwnd.get() as *mut std::ffi::c_void)
+        handle.hwnd.get() as HWND
     }
 
     /// Windows Hello のサンプルコード。bitwarden/clients が参考になる。
@@ -142,7 +143,7 @@ mod windows {
 
     async fn setup_first() -> Result<()> {
         let key_result = KeyCredentialManager::RequestCreateAsync(
-            h!("なんかいろいろ"),
+            "なんかいろいろ",
             KeyCredentialCreationOption::ReplaceExisting,
         )?
         .await?;

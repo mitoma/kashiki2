@@ -6,7 +6,7 @@ use std::{
 };
 
 use font_collector::FontData;
-use redb::{Database, ReadableDatabase, TableDefinition};
+use redb::{Database, ReadableDatabase, ReadableTable, TableDefinition};
 
 use crate::{
     char_width_calcurator::CharWidth,
