@@ -1136,6 +1136,26 @@ mod font_change_tests {
         assert_eq!(anchor.ime_request(&world, size), world.ime_request(size));
     }
 
+    #[test]
+    fn ime_anchor_observes_window_ime_events() {
+        use winit::event::Ime;
+        let mut world = DefaultWorld::new(WindowSize::new(800, 600));
+        world.add(Box::new(crate::ui::TextEdit::with_test_caret(Vec3::ZERO)));
+        let start = world.ime_cursor_area().unwrap();
+        let size = WindowSize::new(800, 600);
+        let mut anchor = ImeCursorAnchor::default();
+
+        anchor.observe_ime_event(&Ime::Preedit("か".into(), None), &world);
+        world.models[0] = Box::new(crate::ui::TextEdit::with_test_caret(Vec3::X * 3.0));
+        assert_eq!(
+            anchor.ime_request(&world, size),
+            ime_request_for_area(Some(start), &world.camera, size)
+        );
+
+        anchor.observe_ime_event(&Ime::Commit("仮".into()), &world);
+        assert_eq!(anchor.ime_request(&world, size), world.ime_request(size));
+    }
+
     fn split_test_world() -> DefaultWorld {
         split_test_world_with(&[(12.0, 8.0), (30.0, 5.0), (6.0, 20.0)])
     }

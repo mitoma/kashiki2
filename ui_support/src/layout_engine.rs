@@ -8,4 +8,5 @@ pub use model::{
 mod default_world;
 pub use default_world::{DebugWorldSnapshot, DefaultWorld, WorldLayout};
 mod world;
-pub use world::{ImeCursorAnchor, RemovedModelType, SplitError, SwitchModelError, World};
+pub(crate) use world::ImeCursorAnchor;
+pub use world::{RemovedModelType, SplitError, SwitchModelError, World};

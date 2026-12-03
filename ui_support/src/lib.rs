@@ -627,8 +627,9 @@ pub trait SimpleStateCallback {
     fn update(&mut self, context: &UiContext);
     fn input(&mut self, context: &UiContext, event: &WindowEvent) -> InputResult;
     fn action(&mut self, context: &UiContext, action: Action) -> InputResult;
-    /// 更新後の入力先とカメラから、IME に通知する領域を返す。
-    fn ime_request(&self, _context: &UiContext) -> Option<ImeRequestData> {
+    /// IME の候補ウィンドウ位置の計算に使う World を返す。
+    /// None の場合はウィンドウ下部中央の既定位置を使う。
+    fn world(&self) -> Option<&dyn layout_engine::World> {
         None
     }
     fn render(&'_ mut self) -> RenderData<'_>;

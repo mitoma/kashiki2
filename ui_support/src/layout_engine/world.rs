@@ -5,6 +5,7 @@ use stroke_parser::Action;
 use text_buffer::action::EditorOperation;
 use winit::{
     dpi::{PhysicalPosition, PhysicalSize},
+    event::Ime,
     window::ImeRequestData,
 };
 
@@ -135,30 +136,38 @@ pub(super) fn ime_request_for_area(
 /// 未確定文字列に合わせて候補ウィンドウが動くと選びにくいため、変換が終わるまで開始位置を使う。
 /// 画面座標ではなくワールド座標で保持するので、カメラが動いても開始位置の文字に追従する。
 #[derive(Debug, Default)]
-pub struct ImeCursorAnchor {
+pub(crate) struct ImeCursorAnchor {
     area: Option<ImeCursorArea>,
 }
 
 impl ImeCursorAnchor {
     /// アクションを World に適用する前に呼ぶ。
-    pub fn observe(&mut self, action: &Action, world: &dyn World) {
+    pub(crate) fn observe(&mut self, action: &Action, world: &dyn World) {
         match action {
-            Action::ImePreedit(value, _) if !value.is_empty() => {
-                if self.area.is_none() {
-                    self.area = world.ime_cursor_area();
-                }
-            }
-            Action::ImePreedit(..)
-            | Action::ImeInput(_)
-            | Action::ImeEnable
-            | Action::ImeDisable => {
-                self.area = None;
-            }
+            Action::ImePreedit(value, _) => self.observe_preedit(value, world),
+            Action::ImeInput(_) | Action::ImeEnable | Action::ImeDisable => self.area = None,
             _ => {}
         }
     }
 
-    pub fn ime_request(&self, world: &dyn World, window_size: WindowSize) -> ImeRequestData {
+    /// IME のウィンドウイベントを World に適用する前に呼ぶ。
+    pub(crate) fn observe_ime_event(&mut self, ime: &Ime, world: &dyn World) {
+        match ime {
+            Ime::Preedit(value, _) => self.observe_preedit(value, world),
+            Ime::Commit(_) | Ime::Enabled | Ime::Disabled => self.area = None,
+            Ime::DeleteSurrounding { .. } => {}
+        }
+    }
+
+    fn observe_preedit(&mut self, value: &str, world: &dyn World) {
+        if value.is_empty() {
+            self.area = None;
+        } else if self.area.is_none() {
+            self.area = world.ime_cursor_area();
+        }
+    }
+
+    pub(crate) fn ime_request(&self, world: &dyn World, window_size: WindowSize) -> ImeRequestData {
         ime_request_for_area(
             self.area.or_else(|| world.ime_cursor_area()),
             world.camera(),

@@ -18,7 +18,7 @@ use log::{error, info, warn};
 
 use crate::{
     InputResult, RenderData, SimpleStateCallback, easing_value::EasingPointN,
-    metrics_counter::record_start_of_phase,
+    layout_engine::ImeCursorAnchor, metrics_counter::record_start_of_phase,
 };
 
 use stroke_parser::Action;
@@ -290,6 +290,7 @@ pub(crate) struct RenderState {
     svg_vertex_buffer: SvgVertexBuffer,
 
     simple_state_callback: Box<dyn SimpleStateCallback>,
+    ime_cursor_anchor: ImeCursorAnchor,
 
     background_color: EasingPointN<4>,
     background_image: Option<DynamicImage>,
@@ -535,6 +536,7 @@ impl RenderState {
             glyph_vertex_buffer,
             svg_vertex_buffer,
             simple_state_callback,
+            ime_cursor_anchor: ImeCursorAnchor::default(),
 
             background_color,
             background_image: background_image.clone(),
@@ -728,15 +730,24 @@ impl RenderState {
     }
 
     pub(crate) fn input(&mut self, event: &WindowEvent) -> InputResult {
+        if let (WindowEvent::Ime(ime), Some(world)) = (event, self.simple_state_callback.world()) {
+            self.ime_cursor_anchor.observe_ime_event(ime, world);
+        }
         self.simple_state_callback.input(&self.context, event)
     }
 
     pub(crate) fn action(&mut self, action: Action) -> InputResult {
+        if let Some(world) = self.simple_state_callback.world() {
+            self.ime_cursor_anchor.observe(&action, world);
+        }
         self.simple_state_callback.action(&self.context, action)
     }
 
     pub(crate) fn ime_request(&self) -> Option<ImeRequestData> {
-        self.simple_state_callback.ime_request(&self.context)
+        self.simple_state_callback.world().map(|world| {
+            self.ime_cursor_anchor
+                .ime_request(world, self.context.window_size())
+        })
     }
 
     pub(crate) fn update(&mut self) {

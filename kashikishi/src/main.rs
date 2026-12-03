@@ -46,7 +46,7 @@ use ui_support::{
         InMemoryActionRecordRepository,
     },
     camera::{CameraAdjustment, CameraOperation},
-    layout_engine::{ImeCursorAnchor, Model, ModelOperation, World},
+    layout_engine::{Model, ModelOperation, World},
     register_default_border, register_default_caret, run_support,
     ui::{caret_char, ime_chars},
     ui_context::UiContext,
@@ -322,7 +322,6 @@ struct KashikishiCallback {
     outgoing_worlds: Vec<OutgoingWorld>,
     /// スナップショットのテキストに出力するワールドの識別名
     world_name: &'static str,
-    ime_cursor_anchor: ImeCursorAnchor,
     action_processor_store: ActionProcessorStore,
     rokid_max_action: Rc<Mutex<RokidMaxAction>>,
     action_recorder: Rc<Mutex<ActionRecorder>>,
@@ -367,7 +366,6 @@ impl KashikishiCallback {
             world: Box::new(NullWorld::new(window_size)),
             outgoing_worlds: Vec::new(),
             world_name: "null",
-            ime_cursor_anchor: ImeCursorAnchor::default(),
             action_processor_store,
             rokid_max_action,
             action_recorder,
@@ -483,15 +481,11 @@ impl SimpleStateCallback for KashikishiCallback {
         }
     }
 
-    fn ime_request(&self, context: &UiContext) -> Option<winit::window::ImeRequestData> {
-        Some(
-            self.ime_cursor_anchor
-                .ime_request(self.world.get(), context.window_size()),
-        )
+    fn world(&self) -> Option<&dyn World> {
+        Some(self.world.get())
     }
 
     fn action(&mut self, context: &UiContext, action: Action) -> InputResult {
-        self.ime_cursor_anchor.observe(&action, self.world.get());
         if let Action::Command(namespace, name, _) = &action
             && namespace.as_str() == "world"
             && self.world.before_world_action(context, name.as_str())
