@@ -23,7 +23,7 @@ related_pages:
 - modal 用に別の `RasterizerRenderrer` と outline texture を持ち、modal background の重ね描きに対応する
 - `run_all_stage` は prepare / render / background / screen の順で各段を実行する
 - `set_shader_art` と `update_buffer` は screen 側の背景表現と時間依存 uniform 更新を担う
-- `set_screen_lens` は screen pass の UV を円形に歪ませるレンズ uniform（`screen_shader.wgsl` の binding 2）を設定する。`ui_support::caret_lens` がフォーカス中のキャレットを投影した位置を毎フレーム渡し、設定 `caret_lens` / `system:toggle-caret-lens` で ON/OFF する。中心は汎用の画面座標なのでマウス位置などにも流用できる
+- `set_screen_lens` は Windfoil の `Uniforms`（`windfoil.wgsl` の `u_lens_*`）にレンズを設定する。フラグメントはピクセルをレンズ越しの位置へ写してからアウトラインを評価するので、拡大しても輪郭がぼやけず、背景画像やシェーダーアートには掛からない。頂点側は外接四角形をレンズで広がる範囲まで拡げ、変形格子の頂点はレンズの逆写像で動かす。`ui_support::caret_lens` がフォーカス中のキャレットを投影した位置を毎フレーム渡し、設定 `caret_lens` / `system:toggle-caret-lens` で ON/OFF する。中心は汎用の画面座標なのでマウス位置などにも流用できる
 - glyph の outline は `font_converter.rs` で `StraightenOutlineBuilder` を通し、ほぼ直線の曲線ランを簡約してから `VectorVertexBuilder` へ渡す
 
 ## wiki への影響

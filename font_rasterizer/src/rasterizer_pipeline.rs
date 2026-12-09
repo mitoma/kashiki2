@@ -21,7 +21,7 @@ const SCREEN_SHADER_DESCRIPTOR: wgpu::ShaderModuleDescriptor =
 const BACKGROUND_IMAGE_SHADER_DESCRIPTOR: wgpu::ShaderModuleDescriptor =
     include_wgsl!("shader/screen_shader.wgsl");
 
-pub use crate::screen_bind_group::ScreenLens;
+pub use crate::overlap_bind_group::ScreenLens;
 
 #[derive(Clone, Copy, PartialEq, PartialOrd)]
 pub enum Quarity {
@@ -79,7 +79,6 @@ pub struct RasterizerPipeline {
     pub(crate) screen_bind_group: ScreenBindGroup,
     pub(crate) screen_render_pipeline: wgpu::RenderPipeline,
     pub(crate) screen_vertex_buffer: ScreenVertexBuffer,
-    screen_lens: Option<ScreenLens>,
 }
 
 impl RasterizerPipeline {
@@ -279,7 +278,6 @@ impl RasterizerPipeline {
             screen_render_pipeline,
             screen_bind_group,
             screen_vertex_buffer,
-            screen_lens: None,
         }
     }
 
@@ -474,10 +472,10 @@ impl RasterizerPipeline {
         self.shader_art_pipeline = Some(pipeline);
     }
 
-    /// 文字レイヤーを合成するときのレンズ効果を設定する。`None` で解除する。
-    /// 次の `update_buffer` で GPU に反映される。
+    /// 文字やベクター図形を描くときのレンズ効果を設定する。`None` で解除する。
+    /// 背景画像やシェーダーアートには掛からない。次の `update_buffer` で GPU に反映される。
     pub fn set_screen_lens(&mut self, lens: Option<ScreenLens>) {
-        self.screen_lens = lens;
+        self.rasterizer_renderrer.overlap_bind_group.set_lens(lens);
     }
 
     // render_state から呼び出す用。prepare という名前が適切か？
@@ -486,7 +484,6 @@ impl RasterizerPipeline {
         self.rasterizer_renderrer
             .overlap_bind_group
             .update_buffer(queue);
-        self.screen_bind_group.update_lens(queue, self.screen_lens);
 
         // シェーダーアートのユニフォームを更新
         if self.shader_art_pipeline.is_some() {
