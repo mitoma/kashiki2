@@ -65,6 +65,19 @@ Measure-Command { mise exec -- cargo test --all --no-run *> $env:TEMP\kashikishi
 
 このプロジェクトはRustのワークスペース構成を採用し、機能ごとに独立したクレートで構成されています。以下に主要なクレートとその役割を示します。
 
+### デスクトップでの GPU デバイス喪失
+
+`wgpu device lost` を受け取ったら、イベントループは古いデバイスでの描画や入力処理を止め、
+同じウィンドウ用の Surface・Device・Queue と描画パイプラインを再生成します。
+文書、編集中の状態、設定はそのまま維持します。登録済みのグリフと SVG は再登録し、
+描画インスタンスは次回の更新時に CPU 側のデータから新しいデバイスへ転送します。
+`Surface validation error` だけではデバイス喪失と判断しません。
+
+再初期化に失敗した場合、または最初の描画までに再度の喪失や Surface の検証エラーが発生した場合は、
+自動再試行を止めてウィンドウタイトルとログで通知します。ウィンドウを閉じると通常の終了時保存を行います。
+Windows では `cargo test -p ui_support lost_device_recovers_without_resetting_editor -- --ignored`
+で、`Device::destroy()` を使った復旧を検証できます（実機でのスリープ復帰とは別のテストです）。
+
 ## 主要クレート
 
 ### IME 候補ウィンドウの位置

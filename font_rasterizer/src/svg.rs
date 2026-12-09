@@ -11,6 +11,7 @@ use crate::{
 
 pub struct SvgVertexBuffer {
     vertex_buffer: VectorVertexBuffer<String>,
+    sources: BTreeMap<String, String>,
 }
 
 impl Default for SvgVertexBuffer {
@@ -23,6 +24,7 @@ impl SvgVertexBuffer {
     fn new() -> Self {
         Self {
             vertex_buffer: VectorVertexBuffer::new(),
+            sources: BTreeMap::new(),
         }
     }
 
@@ -35,7 +37,22 @@ impl SvgVertexBuffer {
     ) -> Result<(), FontRasterizerError> {
         let vector_vertex = svg_to_vector_vertex(svg)?;
         self.vertex_buffer
-            .append(device, queue, key.to_string(), vector_vertex)
+            .append(device, queue, key.to_string(), vector_vertex)?;
+        self.sources.insert(key.to_string(), svg.to_string());
+        Ok(())
+    }
+
+    pub fn restore_device(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+    ) -> Result<(), FontRasterizerError> {
+        let mut vertex_buffer = VectorVertexBuffer::new();
+        for (key, svg) in &self.sources {
+            vertex_buffer.append(device, queue, key.clone(), svg_to_vector_vertex(svg)?)?;
+        }
+        self.vertex_buffer = vertex_buffer;
+        Ok(())
     }
 
     pub fn vector_vertex_buffer(&self) -> &VectorVertexBuffer<String> {

@@ -54,6 +54,16 @@ impl GlyphVertexBuffer {
         self.registerd_chars.clone()
     }
 
+    pub fn restore_device(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+    ) -> Result<(), FontRasterizerError> {
+        let chars = std::mem::take(&mut self.registerd_chars);
+        self.vector_vertex_buffer = VectorVertexBuffer::new();
+        self.append_chars(device, queue, chars)
+    }
+
     pub(crate) fn windfoil_draw_info(
         &self,
         c: &char,

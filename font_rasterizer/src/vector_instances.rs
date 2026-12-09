@@ -204,6 +204,7 @@ impl InstanceRaw {
 pub struct VectorInstances<T> {
     pub key: T,
     values: BTreeMap<InstanceKey, InstanceAttributes>,
+    device: wgpu::Device,
     buffer_size: u64,
     buffer: wgpu::Buffer,
     updated: bool,
@@ -217,24 +218,25 @@ where
     T: Display,
 {
     pub fn new(key: T, device: &wgpu::Device) -> Self {
-        let values = BTreeMap::new();
-        let buffer_size = (values.len() as u64 / DEFAULT_BUFFER_UNIT) + 1;
-
-        let buffer = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some(&format!("Instances Buffer. key:{}", key)),
-            size: std::mem::size_of::<InstanceRaw>() as u64 * buffer_size * DEFAULT_BUFFER_UNIT,
-            usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
         Self {
+            buffer: Self::create_buffer(&key, device, 1),
             key,
-            values,
-            buffer_size,
-            buffer,
+            values: BTreeMap::new(),
+            device: device.clone(),
+            buffer_size: 1,
             updated: false,
             monotonic_key: 0,
             may_warp: false,
         }
+    }
+
+    fn create_buffer(key: &T, device: &wgpu::Device, buffer_size: u64) -> wgpu::Buffer {
+        device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some(&format!("Instances Buffer. key:{key}")),
+            size: std::mem::size_of::<InstanceRaw>() as u64 * buffer_size * DEFAULT_BUFFER_UNIT,
+            usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        })
     }
 
     pub fn len(&self) -> usize {
@@ -296,7 +298,8 @@ where
     }
 
     pub fn update_buffer(&mut self, device: &wgpu::Device, queue: &wgpu::Queue) {
-        if self.updated {
+        let device_changed = self.device != *device;
+        if self.updated || device_changed {
             let mut may_warp = false;
             let value_raws: Vec<InstanceRaw> = self
                 .values
@@ -308,19 +311,11 @@ where
                 .collect();
             self.may_warp = may_warp;
 
-            // バッファサイズが既存のバッファを上回る場合はバッファを作り直す。
             let buffer_size = (self.values.len() as u64 / DEFAULT_BUFFER_UNIT) + 1;
-            if self.buffer_size < buffer_size {
-                self.buffer.destroy();
+            if device_changed || self.buffer_size < buffer_size {
+                self.buffer = Self::create_buffer(&self.key, device, buffer_size);
+                self.device = device.clone();
                 self.buffer_size = buffer_size;
-                self.buffer = device.create_buffer(&wgpu::BufferDescriptor {
-                    label: Some(&format!("Instances Buffer. key:{}", self.key)),
-                    size: std::mem::size_of::<InstanceRaw>() as u64
-                        * buffer_size
-                        * DEFAULT_BUFFER_UNIT,
-                    usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
-                    mapped_at_creation: false,
-                });
             }
             queue.write_buffer(&self.buffer, 0, bytemuck::cast_slice(value_raws.as_slice()));
 

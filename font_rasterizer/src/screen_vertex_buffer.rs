@@ -1,5 +1,5 @@
+use crate::buffer_upload::upload_buffer;
 use std::ops::Range;
-use wgpu::util::DeviceExt;
 
 /// スクリーン全体を覆うテクスチャを表示するための座標情報を扱うバッファ
 pub(crate) struct ScreenVertexBuffer {
@@ -29,17 +29,21 @@ impl ScreenVertexBuffer {
         }
     }
 
-    pub(crate) fn new_buffer(device: &wgpu::Device) -> Self {
-        let vertex_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-            label: Some("Screen Vertex Buffer"),
-            contents: bytemuck::cast_slice(SCREEN_VERTICES),
-            usage: wgpu::BufferUsages::VERTEX,
-        });
-        let index_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-            label: Some("Screen Index Buffer"),
-            contents: bytemuck::cast_slice(SCREEN_INDICES),
-            usage: wgpu::BufferUsages::INDEX,
-        });
+    pub(crate) fn new_buffer(device: &wgpu::Device, queue: &wgpu::Queue) -> Self {
+        let vertex_buffer = upload_buffer(
+            device,
+            queue,
+            "Screen Vertex Buffer",
+            bytemuck::cast_slice(SCREEN_VERTICES),
+            wgpu::BufferUsages::VERTEX,
+        );
+        let index_buffer = upload_buffer(
+            device,
+            queue,
+            "Screen Index Buffer",
+            bytemuck::cast_slice(SCREEN_INDICES),
+            wgpu::BufferUsages::INDEX,
+        );
         Self {
             vertex_buffer,
             index_buffer,

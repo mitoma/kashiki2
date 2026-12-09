@@ -144,6 +144,7 @@ async fn render_with_transform(
 
     let mut rasterizer = RasterizerRenderrer::new(
         &device,
+        &queue,
         options.width,
         options.height,
         wgpu::TextureFormat::Rgba8UnormSrgb,

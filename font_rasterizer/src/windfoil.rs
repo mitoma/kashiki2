@@ -1,5 +1,7 @@
-use crate::{errors::FontRasterizerError, vector_vertex::QuadraticCurve as Curve};
-use wgpu::util::DeviceExt;
+use crate::{
+    buffer_upload::upload_buffer, errors::FontRasterizerError,
+    vector_vertex::QuadraticCurve as Curve,
+};
 
 #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
 #[repr(C)]
@@ -96,6 +98,7 @@ pub(crate) fn layout(device: &wgpu::Device) -> wgpu::BindGroupLayout {
 
 pub(crate) fn upload(
     device: &wgpu::Device,
+    queue: &wgpu::Queue,
     raw: &[Curve],
 ) -> Result<wgpu::BindGroup, FontRasterizerError> {
     let mut pieces = Vec::new();
@@ -125,13 +128,7 @@ pub(crate) fn upload(
             });
         }
     }
-    let create = |label, contents, usage| {
-        device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-            label: Some(label),
-            contents,
-            usage,
-        })
-    };
+    let create = |label, contents, usage| upload_buffer(device, queue, label, contents, usage);
     let curves = create(
         "Windfoil curves",
         bytemuck::cast_slice(&atlas),

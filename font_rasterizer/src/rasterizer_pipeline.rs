@@ -80,8 +80,10 @@ pub struct RasterizerPipeline {
 }
 
 impl RasterizerPipeline {
+    #[allow(clippy::too_many_arguments)]
     pub fn new(
         device: &wgpu::Device,
+        queue: &wgpu::Queue,
         width: u32,
         height: u32,
         target_texture_format: wgpu::TextureFormat,
@@ -125,6 +127,7 @@ impl RasterizerPipeline {
 
         let rasterizer_renderrer = RasterizerRenderrer::new(
             device,
+            queue,
             width,
             height,
             target_texture_format,
@@ -251,7 +254,7 @@ impl RasterizerPipeline {
                 multiview_mask: None,
             });
 
-        let screen_vertex_buffer = ScreenVertexBuffer::new_buffer(device);
+        let screen_vertex_buffer = ScreenVertexBuffer::new_buffer(device, queue);
 
         Self {
             rasterizer_renderrer,

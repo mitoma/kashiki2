@@ -36,11 +36,11 @@ where
     pub fn append(
         &mut self,
         device: &wgpu::Device,
-        _queue: &wgpu::Queue,
+        queue: &wgpu::Queue,
         key: T,
         glyph_data: VectorVertex,
     ) -> Result<(), FontRasterizerError> {
-        let paths = crate::windfoil::upload(device, &glyph_data.curves())?;
+        let paths = crate::windfoil::upload(device, queue, &glyph_data.curves())?;
         self.buffer_index.insert(key, paths);
         Ok(())
     }

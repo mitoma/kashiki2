@@ -1,4 +1,8 @@
-use std::sync::{Arc, mpsc::Receiver};
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering},
+    mpsc::Receiver,
+};
 
 use font_collector::FontRepository;
 use font_rasterizer::{
@@ -91,11 +95,99 @@ pub enum SurfaceAcquireError {
     Outdated,
     Lost,
     Validation,
+    DeviceLost,
+}
+
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum GpuInitError {
+    #[error("failed to create surface: {0}")]
+    Surface(#[from] wgpu::CreateSurfaceError),
+    #[error("no compatible GPU adapter: {0}")]
+    Adapter(#[from] wgpu::RequestAdapterError),
+    #[error("failed to create GPU device: {0}")]
+    Device(#[from] wgpu::RequestDeviceError),
+    #[error("the GPU surface has no supported formats")]
+    NoSurfaceFormat,
+    #[cfg(not(target_arch = "wasm32"))]
+    #[error("failed to restore GPU resources: {0}")]
+    Resources(#[from] font_rasterizer::errors::FontRasterizerError),
+    #[cfg(not(target_arch = "wasm32"))]
+    #[error("failed to configure the GPU or recreate its pipelines: {0}")]
+    Setup(#[from] wgpu::Error),
+    #[cfg(not(target_arch = "wasm32"))]
+    #[error("replacement GPU device was lost during recovery")]
+    DeviceLost,
+}
+
+struct GpuDevice {
+    device: wgpu::Device,
+    queue: wgpu::Queue,
+    lost: Arc<AtomicBool>,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub(super) const GPU_LOG_TARGET: &str = module_path!();
+
+impl GpuDevice {
+    async fn request(
+        instance: &wgpu::Instance,
+        surface: Option<&wgpu::Surface<'_>>,
+        performance_mode: bool,
+    ) -> Result<(Self, wgpu::Adapter), GpuInitError> {
+        let adapter = instance
+            .request_adapter(&wgpu::RequestAdapterOptions {
+                power_preference: if performance_mode {
+                    wgpu::PowerPreference::HighPerformance
+                } else {
+                    wgpu::PowerPreference::default()
+                },
+                compatible_surface: surface,
+                force_fallback_adapter: false,
+                apply_limit_buckets: false,
+            })
+            .await?;
+        let required_features = if surface.is_none() {
+            adapter.features() & wgpu::Features::TIMESTAMP_QUERY
+        } else {
+            wgpu::Features::empty()
+        };
+        let (device, queue) = adapter
+            .request_device(&wgpu::DeviceDescriptor {
+                required_features,
+                required_limits: wgpu::Limits::default(),
+                ..Default::default()
+            })
+            .await?;
+
+        let adapter_info = adapter.get_info();
+        info!(
+            "wgpu device initialized: backend={:?}, name={}, vendor={}, device_type={:?}",
+            adapter_info.backend, adapter_info.name, adapter_info.vendor, adapter_info.device_type
+        );
+        let lost = Arc::new(AtomicBool::new(false));
+        let signal = Arc::clone(&lost);
+        device.set_device_lost_callback(move |reason, message| {
+            signal.store(true, Ordering::Release);
+            error!("wgpu device lost: reason={:?}, message={}", reason, message);
+        });
+        device.on_uncaptured_error(Arc::new(|err| {
+            warn!("wgpu uncaptured error: {}", err);
+        }));
+
+        Ok((
+            Self {
+                device,
+                queue,
+                lost,
+            },
+            adapter,
+        ))
+    }
 }
 
 enum RenderTarget {
     Window {
-        surface: wgpu::Surface<'static>,
+        surface: Option<wgpu::Surface<'static>>,
         surface_texture: Option<wgpu::SurfaceTexture>,
         config: wgpu::SurfaceConfiguration,
         needs_reconfigure_after_present: bool,
@@ -106,7 +198,57 @@ enum RenderTarget {
     },
 }
 
+impl Drop for RenderTarget {
+    fn drop(&mut self) {
+        self.release_frame();
+    }
+}
+
 impl RenderTarget {
+    fn release_frame(&mut self) {
+        if let Self::Window {
+            surface_texture, ..
+        } = self
+            && let Some(frame) = surface_texture.take()
+        {
+            // 喪失済みの Device では discard が失敗するため、Surface の解放前に
+            // Vulkan のフレームが保持するスワップチェーンの同期オブジェクトを手放す。
+            frame.texture.destroy();
+        }
+    }
+
+    fn window(
+        surface: wgpu::Surface<'static>,
+        adapter: &wgpu::Adapter,
+        size: WindowSize,
+    ) -> Result<Self, GpuInitError> {
+        let caps = surface.get_capabilities(adapter);
+        let format = caps
+            .formats
+            .iter()
+            .copied()
+            .find(wgpu::TextureFormat::is_srgb)
+            .or_else(|| caps.formats.first().copied())
+            .ok_or(GpuInitError::NoSurfaceFormat)?;
+        let config = wgpu::SurfaceConfiguration {
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+            format,
+            width: size.width,
+            height: size.height,
+            present_mode: wgpu::PresentMode::Fifo,
+            alpha_mode: wgpu::CompositeAlphaMode::Opaque,
+            view_formats: vec![],
+            desired_maximum_frame_latency: 2,
+            color_space: wgpu::SurfaceColorSpace::Auto,
+        };
+        Ok(Self::Window {
+            surface: Some(surface),
+            surface_texture: None,
+            config,
+            needs_reconfigure_after_present: false,
+        })
+    }
+
     /// wgpu の COPY_BYTES_PER_ROW_ALIGNMENT (256バイト) 要件を満たすように
     /// パディングを追加した bytes_per_row を計算する。
     fn padded_bytes_per_row(width: u32, format: wgpu::TextureFormat) -> u32 {
@@ -133,6 +275,7 @@ impl RenderTarget {
                 needs_reconfigure_after_present,
                 ..
             } => {
+                let surface = surface.as_ref().ok_or(SurfaceAcquireError::DeviceLost)?;
                 let st = match surface.get_current_texture() {
                     CurrentSurfaceTexture::Success(st) => st,
                     CurrentSurfaceTexture::Suboptimal(st) => {
@@ -200,6 +343,7 @@ impl RenderTarget {
         &mut self,
         context: &UiContext,
         submission_index: SubmissionIndex,
+        device_lost: &AtomicBool,
     ) -> RenderTargetResponse {
         match self {
             RenderTarget::Window {
@@ -208,10 +352,15 @@ impl RenderTarget {
                 config,
                 needs_reconfigure_after_present,
             } => {
-                context.queue().present(surface_texture.take().unwrap());
-                if *needs_reconfigure_after_present {
+                let frame = surface_texture.take().unwrap();
+                let texture = frame.texture.clone();
+                context.queue().present(frame);
+                if device_lost.load(Ordering::Acquire) {
+                    texture.destroy();
+                } else if std::mem::take(needs_reconfigure_after_present)
+                    && let Some(surface) = surface
+                {
                     surface.configure(context.device(), config);
-                    *needs_reconfigure_after_present = false;
                 }
                 RenderTargetResponse::Window
             }
@@ -282,6 +431,11 @@ pub(crate) struct RenderState {
     quarity: Quarity,
 
     render_target: RenderTarget,
+    device_lost: Arc<AtomicBool>,
+    #[cfg(not(target_arch = "wasm32"))]
+    instance: wgpu::Instance,
+    #[cfg(not(target_arch = "wasm32"))]
+    performance_mode: bool,
 
     rasterizer_pipeline: RasterizerPipeline,
     /// ヘッドレス実行で TIMESTAMP_QUERY が使えるときだけ Some
@@ -337,78 +491,21 @@ impl RenderState {
             RenderTargetRequest::Image { .. } => None,
         };
 
-        let adapter = instance
-            .request_adapter(&wgpu::RequestAdapterOptions {
-                power_preference: if performance_mode {
-                    wgpu::PowerPreference::HighPerformance
-                } else {
-                    wgpu::PowerPreference::default()
-                },
-                compatible_surface: surface.as_ref(),
-                force_fallback_adapter: false,
-                apply_limit_buckets: false,
-            })
+        let (
+            GpuDevice {
+                device,
+                queue,
+                lost,
+            },
+            adapter,
+        ) = GpuDevice::request(&instance, surface.as_ref(), performance_mode)
             .await
-            .unwrap();
-
-        // ヘッドレス実行ではパスごとの GPU 時間を測るため、対応していればタイムスタンプクエリを有効にする
-        let required_features =
-            if matches!(render_target_request, RenderTargetRequest::Image { .. }) {
-                adapter.features() & wgpu::Features::TIMESTAMP_QUERY
-            } else {
-                wgpu::Features::empty()
-            };
-        let (device, queue) = adapter
-            .request_device(&wgpu::DeviceDescriptor {
-                label: None,
-                required_features,
-                required_limits: wgpu::Limits::default(),
-                // memory_hints とか今後の新しい機能はまぁデフォルトで行きましょう。
-                ..Default::default()
-            })
-            .await
-            .unwrap();
-
-        // 復帰時や他アプリの GPU 競合時のトラブル調査のため、デバイスロストと uncaptured error を必ず記録する。
-        let adapter_info = adapter.get_info();
-        info!(
-            "wgpu device initialized: backend={:?}, name={}, vendor={}, device_type={:?}",
-            adapter_info.backend, adapter_info.name, adapter_info.vendor, adapter_info.device_type
-        );
-        device.set_device_lost_callback(move |reason, message| {
-            error!("wgpu device lost: reason={:?}, message={}", reason, message);
-        });
-        device.on_uncaptured_error(Arc::new(|err| {
-            warn!("wgpu uncaptured error: {}", err);
-        }));
+            .expect("failed to initialize GPU");
 
         let render_target = match render_target_request {
             RenderTargetRequest::Window { .. } => {
-                let surface = surface.unwrap();
-                let surface_caps = surface.get_capabilities(&adapter);
-                let surface_format = surface_caps
-                    .formats
-                    .iter()
-                    .copied()
-                    .find(|f| f.is_srgb())
-                    .unwrap_or(surface_caps.formats[0]);
-                let config = wgpu::SurfaceConfiguration {
-                    usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
-                    format: surface_format,
-                    width: window_size.width,
-                    height: window_size.height,
-                    present_mode: wgpu::PresentMode::Fifo,
-                    alpha_mode: wgpu::CompositeAlphaMode::Opaque,
-                    view_formats: vec![],
-                    desired_maximum_frame_latency: 2,
-                    color_space: wgpu::SurfaceColorSpace::Auto,
-                };
-                RenderTarget::Window {
-                    surface,
-                    surface_texture: None,
-                    config,
-                    needs_reconfigure_after_present: false,
-                }
+                RenderTarget::window(surface.unwrap(), &adapter, window_size)
+                    .expect("failed to initialize GPU surface")
             }
             RenderTargetRequest::Image { window_size } => {
                 let surface_texture_desc = wgpu::TextureDescriptor {
@@ -465,6 +562,7 @@ impl RenderState {
         let gpu_timer = GpuTimer::new(&device, &queue);
         let rasterizer_pipeline = RasterizerPipeline::new(
             &device,
+            &queue,
             initial_pipeline_size.0,
             initial_pipeline_size.1,
             render_target.format(),
@@ -529,6 +627,11 @@ impl RenderState {
             quarity,
 
             render_target,
+            device_lost: lost,
+            #[cfg(not(target_arch = "wasm32"))]
+            instance,
+            #[cfg(not(target_arch = "wasm32"))]
+            performance_mode,
 
             rasterizer_pipeline,
             gpu_timer,
@@ -573,6 +676,119 @@ impl RenderState {
         self.resize(self.context.window_size())
     }
 
+    pub(crate) fn device_lost(&self) -> bool {
+        self.device_lost.load(Ordering::Acquire)
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn recover_window_gpu(
+        &mut self,
+        window: Arc<Box<dyn Window>>,
+        size: PhysicalSize<u32>,
+    ) -> Result<(), GpuInitError> {
+        pollster::block_on(
+            self.restore_window_gpu(window, WindowSize::new(size.width, size.height)),
+        )
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    async fn restore_window_gpu(
+        &mut self,
+        window: Arc<Box<dyn Window>>,
+        size: WindowSize,
+    ) -> Result<(), GpuInitError> {
+        self.render_target.release_frame();
+        if let RenderTarget::Window { surface, .. } = &mut self.render_target {
+            // 同じウィンドウに新しいスワップチェーンを作る前に古いものを解放する。
+            surface.take();
+        }
+
+        // インスタンスを共有し、描画インスタンスが Device の識別子で世代を区別できるようにする。
+        let surface = self.instance.create_surface(window)?;
+        let (
+            GpuDevice {
+                device,
+                queue,
+                lost,
+            },
+            adapter,
+        ) = GpuDevice::request(&self.instance, Some(&surface), self.performance_mode).await?;
+        let target = RenderTarget::window(surface, &adapter, size)?;
+        let out_of_memory = device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
+        let internal = device.push_error_scope(wgpu::ErrorFilter::Internal);
+        let validation = device.push_error_scope(wgpu::ErrorFilter::Validation);
+        if let RenderTarget::Window {
+            surface: Some(surface),
+            config,
+            ..
+        } = &target
+        {
+            surface.configure(&device, config);
+        }
+        let pipeline = self.create_pipeline(&device, &queue, size, target.format());
+        let resources = self
+            .glyph_vertex_buffer
+            .restore_device(&device, &queue)
+            .and_then(|()| self.svg_vertex_buffer.restore_device(&device, &queue));
+        // 復旧時の書き込みエラーを新しいデバイスへ切り替える前に捕捉する。
+        if resources.is_ok() && !lost.load(Ordering::Acquire) {
+            queue.submit([]);
+        }
+        let validation = validation.pop().await;
+        let internal = internal.pop().await;
+        let out_of_memory = out_of_memory.pop().await;
+        if let Some(err) = validation.or(internal).or(out_of_memory) {
+            return Err(err.into());
+        }
+        if lost.load(Ordering::Acquire) {
+            return Err(GpuInitError::DeviceLost);
+        }
+        resources?;
+
+        let state_context = self.context.state_context_mut();
+        state_context.device = device;
+        state_context.queue = queue;
+        if state_context.window_size != size {
+            state_context.window_size = size;
+            self.simple_state_callback.resize(size);
+        }
+        self.rasterizer_pipeline = pipeline;
+        self.render_target = target;
+        self.device_lost = lost;
+        Ok(())
+    }
+
+    fn create_pipeline(
+        &self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        size: WindowSize,
+        format: wgpu::TextureFormat,
+    ) -> RasterizerPipeline {
+        let mut pipeline = RasterizerPipeline::new(
+            device,
+            queue,
+            size.width,
+            size.height,
+            format,
+            self.quarity,
+            self.rasterizer_pipeline.bg_color,
+            self.context.editor_settings().outline_fill_rule(),
+        );
+        pipeline.set_background_image(device, queue, self.background_image.as_ref());
+        pipeline.set_shader_art(device, self.shader_art.as_deref());
+        pipeline
+    }
+
+    fn rebuild_pipeline(&mut self) {
+        self.rasterizer_pipeline = self.create_pipeline(
+            self.context.device(),
+            self.context.queue(),
+            self.context.window_size(),
+            self.render_target.format(),
+        );
+    }
+
     pub(crate) fn change_color_theme(&mut self, color_theme: ColorTheme) {
         self.context.state_context_mut().color_theme = color_theme;
         self.context
@@ -596,24 +812,7 @@ impl RenderState {
             editor_settings.set_outline_fill_rule(outline_fill_rule);
         });
 
-        let bg_color = self.rasterizer_pipeline.bg_color;
-        let window_size = self.context.window_size();
-        self.rasterizer_pipeline = RasterizerPipeline::new(
-            self.context.device(),
-            window_size.width,
-            window_size.height,
-            self.render_target.format(),
-            self.quarity,
-            bg_color,
-            outline_fill_rule,
-        );
-        self.rasterizer_pipeline.set_background_image(
-            self.context.device(),
-            self.context.queue(),
-            self.background_image.as_ref(),
-        );
-        self.rasterizer_pipeline
-            .set_shader_art(self.context.device(), self.shader_art.as_deref());
+        self.rebuild_pipeline();
     }
 
     pub(crate) fn change_background_image(&mut self, background_image: Option<DynamicImage>) {
@@ -645,13 +844,17 @@ impl RenderState {
 
             match self.render_target {
                 RenderTarget::Window {
-                    ref mut surface,
+                    surface: Some(ref mut surface),
                     ref mut config,
                     ..
                 } => {
                     config.width = new_size.width;
                     config.height = new_size.height;
                     surface.configure(self.context.device(), config);
+                }
+                RenderTarget::Window { surface: None, .. } => {
+                    error!("Cannot resize: no GPU surface");
+                    return;
                 }
                 RenderTarget::Image {
                     ref mut surface_texture,
@@ -696,7 +899,6 @@ impl RenderState {
 
             self.simple_state_callback.resize(new_size);
 
-            let bg_color = self.rasterizer_pipeline.bg_color;
             info!(
                 "rebuild rasterizer pipeline start: window={}x{}, target_format={:?}",
                 new_size.width,
@@ -704,22 +906,7 @@ impl RenderState {
                 self.render_target.format(),
             );
             // サイズ変更時にはパイプラインを作り直す
-            self.rasterizer_pipeline = RasterizerPipeline::new(
-                self.context.device(),
-                new_size.width,
-                new_size.height,
-                self.render_target.format(),
-                self.quarity,
-                bg_color,
-                self.context.editor_settings().outline_fill_rule(),
-            );
-            self.rasterizer_pipeline.set_background_image(
-                self.context.device(),
-                self.context.queue(),
-                self.background_image.as_ref(),
-            );
-            self.rasterizer_pipeline
-                .set_shader_art(self.context.device(), self.shader_art.as_deref());
+            self.rebuild_pipeline();
             info!(
                 "rebuild rasterizer pipeline done: window={}x{}, target_format={:?}",
                 new_size.width,
@@ -767,6 +954,15 @@ impl RenderState {
     pub(crate) async fn async_render(
         &mut self,
     ) -> Result<RenderTargetResponse, SurfaceAcquireError> {
+        if self.device_lost() {
+            return Err(SurfaceAcquireError::DeviceLost);
+        }
+        record_start_of_phase("render: acquire target");
+        let screen_view = self.render_target.get_screen_view()?;
+        if self.device_lost() {
+            return Err(SurfaceAcquireError::DeviceLost);
+        }
+
         record_start_of_phase("render 0: append glyph");
         let mut chars = std::collections::HashSet::new();
         while let Ok(s) = self.ui_string_receiver.try_recv() {
@@ -781,15 +977,26 @@ impl RenderState {
         {
             warn!("グリフの登録に失敗: {e}");
         }
+        if self.device_lost() {
+            return Err(SurfaceAcquireError::DeviceLost);
+        }
 
         record_start_of_phase("render 0: append svg");
         while let Ok((key, svg)) = self.ui_svg_receiver.try_recv() {
-            let _ = self.svg_vertex_buffer.append_svg(
+            if let Err(err) = self.svg_vertex_buffer.append_svg(
                 self.context.device(),
                 self.context.queue(),
                 &key,
                 &svg,
-            );
+            ) {
+                warn!("SVG の登録に失敗 ({key}): {err}");
+            }
+            if self.device_lost() {
+                return Err(SurfaceAcquireError::DeviceLost);
+            }
+        }
+        if self.device_lost() {
+            return Err(SurfaceAcquireError::DeviceLost);
         }
 
         record_start_of_phase("render 1: setup encoder");
@@ -803,9 +1010,6 @@ impl RenderState {
         // run all stage
         record_start_of_phase("render 2: update buffer");
         self.rasterizer_pipeline.update_buffer(self.context.queue());
-        record_start_of_phase("render 2-2: create texture");
-        let screen_view = self.render_target.get_screen_view()?;
-
         record_start_of_phase("render 3: callback render");
         let RenderData {
             camera,
@@ -843,12 +1047,19 @@ impl RenderState {
         }
 
         let submission_index = self.context.queue().submit(Some(encoder.finish()));
+        if self.device_lost() {
+            return Err(SurfaceAcquireError::DeviceLost);
+        }
 
         let result = self
             .render_target
-            .flush(&self.context, submission_index)
+            .flush(&self.context, submission_index, &self.device_lost)
             .await;
-        Ok(result)
+        if self.device_lost() {
+            Err(SurfaceAcquireError::DeviceLost)
+        } else {
+            Ok(result)
+        }
     }
 
     pub(crate) fn shutdown(&mut self) {
@@ -915,11 +1126,13 @@ impl RenderState {
             ascii_override_font,
             char_width_calcurator.clone(),
         );
-        let _ = self.glyph_vertex_buffer.append_chars(
+        if let Err(err) = self.glyph_vertex_buffer.append_chars(
             self.context.device(),
             self.context.queue(),
             registerd_chars,
-        );
+        ) {
+            warn!("フォント切り替え後のグリフの登録に失敗: {err}");
+        }
         self.context
             .set_char_width_calculator(char_width_calcurator);
     }
@@ -927,24 +1140,210 @@ impl RenderState {
     pub(crate) fn change_quarity(&mut self, quarity: Quarity) {
         if self.quarity != quarity {
             self.quarity = quarity;
-            let bg_color = self.rasterizer_pipeline.bg_color;
-            let window_size = self.context.window_size();
-            self.rasterizer_pipeline = RasterizerPipeline::new(
-                self.context.device(),
-                window_size.width,
-                window_size.height,
-                self.render_target.format(),
-                self.quarity,
-                bg_color,
-                self.context.editor_settings().outline_fill_rule(),
-            );
-            self.rasterizer_pipeline.set_background_image(
-                self.context.device(),
-                self.context.queue(),
-                self.background_image.as_ref(),
-            );
-            self.rasterizer_pipeline
-                .set_shader_art(self.context.device(), self.shader_art.as_deref());
+            self.rebuild_pipeline();
         }
+    }
+}
+
+#[cfg(all(test, target_os = "windows"))]
+mod tests {
+    use super::*;
+    use crate::{Camera, RenderRateAdjuster};
+    use font_rasterizer::{
+        glyph_instances::GlyphInstances,
+        vector_instances::{InstanceAttributes, VectorInstances},
+    };
+    use winit::{
+        application::ApplicationHandler,
+        event_loop::{ActiveEventLoop, EventLoop},
+        platform::windows::EventLoopBuilderExtWindows,
+        window::WindowAttributes,
+    };
+
+    struct Editor {
+        camera: Camera,
+        text: String,
+        glyph: Option<GlyphInstances>,
+        svg: Option<VectorInstances<String>>,
+    }
+
+    impl SimpleStateCallback for Editor {
+        fn init(&mut self, context: &UiContext) {
+            self.text.clear();
+            let mut glyph = GlyphInstances::new('A', context.device());
+            glyph.push(InstanceAttributes::default());
+            self.glyph = Some(glyph);
+            context.register_string("A".into());
+
+            let mut svg = VectorInstances::new("test".into(), context.device());
+            svg.push(InstanceAttributes::default());
+            self.svg = Some(svg);
+            context.register_svg(
+                "test".into(),
+                include_str!("../asset/model_surface.svg").into(),
+            );
+        }
+
+        fn resize(&mut self, _: WindowSize) {}
+
+        fn update(&mut self, context: &UiContext) {
+            self.glyph
+                .as_mut()
+                .unwrap()
+                .update_buffer(context.device(), context.queue());
+            self.svg
+                .as_mut()
+                .unwrap()
+                .update_buffer(context.device(), context.queue());
+        }
+
+        fn input(&mut self, _: &UiContext, _: &WindowEvent) -> InputResult {
+            InputResult::Noop
+        }
+
+        fn action(&mut self, _: &UiContext, action: Action) -> InputResult {
+            if let Action::ImeInput(text) = action {
+                self.text.push_str(&text);
+            }
+            InputResult::InputConsumed
+        }
+
+        fn render(&mut self) -> RenderData<'_> {
+            RenderData::single_batch(
+                &self.camera,
+                self.glyph.iter().collect(),
+                self.svg.iter().collect(),
+                vec![],
+                vec![],
+            )
+        }
+
+        fn snapshot_text(&self) -> Option<String> {
+            Some(self.text.clone())
+        }
+
+        fn shutdown(&mut self, _: &UiContext) {}
+    }
+
+    #[test]
+    #[ignore = "ウィンドウと GPU が必要"]
+    fn lost_device_recovers_without_resetting_editor() {
+        struct Test;
+
+        impl ApplicationHandler for Test {
+            fn can_create_surfaces(&mut self, event_loop: &dyn ActiveEventLoop) {
+                let mut fonts = FontRepository::default();
+                fonts.add_fallback_font_from_binary(
+                    include_bytes!("../../fonts/BIZUDMincho-Regular.ttf").to_vec(),
+                    None,
+                );
+                let size = WindowSize::new(128, 128);
+                let window = Arc::new(
+                    event_loop
+                        .create_window(
+                            WindowAttributes::default()
+                                .with_visible(false)
+                                .with_surface_size(PhysicalSize::new(size.width, size.height)),
+                        )
+                        .unwrap(),
+                );
+                let mut state = pollster::block_on(RenderState::new(
+                    RenderTargetRequest::Window {
+                        window: window.clone(),
+                    },
+                    Quarity::Middle,
+                    ColorTheme::SolarizedDark,
+                    Box::new(Editor {
+                        camera: Camera::basic(size),
+                        text: String::new(),
+                        glyph: None,
+                        svg: None,
+                    }),
+                    fonts,
+                    false,
+                    false,
+                    None,
+                    None,
+                ));
+                state.resize(size);
+                state.action(Action::ImeInput("unsaved edit".into()));
+                state.update();
+                pollster::block_on(state.async_render()).unwrap();
+
+                let old_device = state.context.device().clone();
+                old_device
+                    .poll(wgpu::PollType::wait_indefinitely())
+                    .unwrap();
+                old_device.destroy();
+                old_device.poll(wgpu::PollType::Poll).unwrap();
+                assert!(matches!(
+                    pollster::block_on(state.async_render()),
+                    Err(SurfaceAcquireError::DeviceLost)
+                ));
+
+                let mut attributes = crate::AppAttributes {
+                    render_rate_adjuster: RenderRateAdjuster::new(120, 5),
+                    surface_configured: true,
+                    state,
+                    gpu_recovery: crate::GpuRecovery::Ready,
+                    flags: crate::Flags::DEFAULT,
+                    last_ime_request: None,
+                };
+                assert!(attributes.ensure_gpu(&window));
+                let state = &mut attributes.state;
+                let device = state.context.device().clone();
+                assert_ne!(device, old_device);
+                assert_eq!(state.snapshot_text().as_deref(), Some("unsaved edit"));
+                assert!(state.glyph_vertex_buffer.registerd_chars().contains(&'A'));
+                assert!(
+                    state
+                        .svg_vertex_buffer
+                        .vector_vertex_buffer()
+                        .has_key(&"test".into())
+                );
+
+                let validation = device.push_error_scope(wgpu::ErrorFilter::Validation);
+                state.update();
+                pollster::block_on(state.async_render()).unwrap();
+                device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
+                assert!(pollster::block_on(validation.pop()).is_none());
+
+                // スワップチェーンのイメージを取得済みのフレームで喪失しても、
+                // 古い Surface を解放してアプリを閉じられることを確認する。
+                drop(state.render_target.get_screen_view().unwrap());
+                device.destroy();
+                device.poll(wgpu::PollType::Poll).unwrap();
+                state
+                    .recover_window_gpu(window.clone(), window.surface_size())
+                    .unwrap();
+                state.update();
+                pollster::block_on(state.async_render()).unwrap();
+
+                let device = state.context.device().clone();
+                device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
+                device.destroy();
+                device.poll(wgpu::PollType::Poll).unwrap();
+                // イベントループがまだ復旧後の描画成功を確認していない間は再試行しない。
+                assert!(!attributes.ensure_gpu(&window));
+                assert_eq!(attributes.state.context.device(), &device);
+                assert!(!attributes.ensure_gpu(&window));
+                event_loop.exit();
+            }
+
+            fn window_event(
+                &mut self,
+                _: &dyn ActiveEventLoop,
+                _: winit::window::WindowId,
+                _: WindowEvent,
+            ) {
+            }
+        }
+
+        EventLoop::builder()
+            .with_any_thread(true)
+            .build()
+            .unwrap()
+            .run_app(Box::new(Test))
+            .unwrap();
     }
 }

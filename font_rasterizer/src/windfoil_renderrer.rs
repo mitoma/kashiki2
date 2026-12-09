@@ -1,8 +1,7 @@
 use std::fs;
 
-use wgpu::util::DeviceExt;
-
 use crate::{
+    buffer_upload::upload_buffer,
     debug_mode::DEBUG_FLAGS,
     gpu_timer::{GpuPass, GpuTimer},
     overlap_bind_group::OverlapBindGroup,
@@ -24,6 +23,7 @@ const WARP_MESH_VERTICES: u32 = WARP_GRID * WARP_GRID * QUAD_VERTICES;
 
 pub struct RasterizerRenderrer {
     device: wgpu::Device,
+    queue: wgpu::Queue,
     enable_antialiasing: bool,
     pub(crate) overlap_bind_group: OverlapBindGroup,
     path_pipeline: wgpu::RenderPipeline,
@@ -37,6 +37,7 @@ pub struct RasterizerRenderrer {
 impl RasterizerRenderrer {
     pub fn new(
         device: &wgpu::Device,
+        queue: &wgpu::Queue,
         width: u32,
         height: u32,
         target_texture_format: wgpu::TextureFormat,
@@ -52,7 +53,7 @@ impl RasterizerRenderrer {
             label: Some("Windfoil"),
             source: wgpu::ShaderSource::Wgsl(path_shader.as_str().into()),
         });
-        let overlap_bind_group = OverlapBindGroup::new(device, width, height);
+        let overlap_bind_group = OverlapBindGroup::new(device, queue, width, height);
         let paths_layout = windfoil::layout(device);
         let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("Windfoil pipeline layout"),
@@ -156,13 +157,16 @@ impl RasterizerRenderrer {
             multiview_mask: None,
             cache: None,
         });
-        let opaque_opacity_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-            label: Some("Windfoil opaque batch"),
-            contents: bytemuck::bytes_of(&1.0_f32),
-            usage: wgpu::BufferUsages::VERTEX,
-        });
+        let opaque_opacity_buffer = upload_buffer(
+            device,
+            queue,
+            "Windfoil opaque batch",
+            bytemuck::bytes_of(&1.0_f32),
+            wgpu::BufferUsages::VERTEX,
+        );
         Self {
             device: device.clone(),
+            queue: queue.clone(),
             enable_antialiasing,
             overlap_bind_group,
             path_pipeline,
@@ -170,7 +174,7 @@ impl RasterizerRenderrer {
             color_texture,
             resolve_bind_group,
             resolve_pipeline,
-            resolve_vertices: ScreenVertexBuffer::new_buffer(device),
+            resolve_vertices: ScreenVertexBuffer::new_buffer(device, queue),
         }
     }
 
@@ -235,12 +239,13 @@ impl RasterizerRenderrer {
         }
         let opacity_buffer = buffers.iter().any(|batch| batch.opacity != 1.0).then(|| {
             let opacities: Vec<f32> = buffers.iter().map(|batch| batch.opacity).collect();
-            self.device
-                .create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                    label: Some("Windfoil batch opacity"),
-                    contents: bytemuck::cast_slice(&opacities),
-                    usage: wgpu::BufferUsages::VERTEX,
-                })
+            upload_buffer(
+                &self.device,
+                &self.queue,
+                "Windfoil batch opacity",
+                bytemuck::cast_slice(&opacities),
+                wgpu::BufferUsages::VERTEX,
+            )
         });
         {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {

@@ -76,8 +76,65 @@ struct AppAttributes {
     render_rate_adjuster: RenderRateAdjuster,
     surface_configured: bool,
     state: RenderState,
+    gpu_recovery: GpuRecovery,
     flags: Flags,
     last_ime_request: Option<ImeRequestData>,
+}
+
+#[derive(PartialEq, Eq)]
+enum GpuRecovery {
+    Ready,
+    #[cfg(not(target_arch = "wasm32"))]
+    AwaitingFrame,
+    Unavailable,
+}
+
+impl AppAttributes {
+    fn ensure_gpu(&mut self, window: &Arc<Box<dyn Window>>) -> bool {
+        if self.gpu_recovery == GpuRecovery::Unavailable {
+            return false;
+        }
+        if !self.state.device_lost() {
+            return true;
+        }
+
+        #[cfg(not(target_arch = "wasm32"))]
+        if self.gpu_recovery == GpuRecovery::Ready {
+            let size = window.surface_size();
+            if size.width == 0 || size.height == 0 {
+                return false;
+            }
+            log::info!(target: render_state::GPU_LOG_TARGET, "Reinitializing GPU after device loss");
+            match self.state.recover_window_gpu(window.clone(), size) {
+                Ok(()) => {
+                    self.gpu_recovery = GpuRecovery::AwaitingFrame;
+                    self.surface_configured = true;
+                    self.last_ime_request = None;
+                    window.request_redraw();
+                    return true;
+                }
+                Err(err) => log::error!("GPU reinitialization failed: {err}"),
+            }
+        } else {
+            log::error!("Replacement GPU device was lost before presenting a frame");
+        }
+
+        self.mark_gpu_unavailable(window.as_ref().as_ref());
+        false
+    }
+
+    fn mark_gpu_unavailable(&mut self, window: &dyn Window) {
+        self.gpu_recovery = GpuRecovery::Unavailable;
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            window.set_fullscreen(None);
+            window.set_decorations(true);
+        }
+        window.set_title(&format!(
+            "{} — GPU を復旧できません。ウィンドウを閉じて再起動してください",
+            window.title()
+        ));
+    }
 }
 
 impl ApplicationHandler for App {
@@ -186,6 +243,7 @@ impl ApplicationHandler for App {
                         render_rate_adjuster,
                         surface_configured,
                         state,
+                        gpu_recovery: GpuRecovery::Ready,
                         flags,
                         last_ime_request: None,
                     })
@@ -241,6 +299,7 @@ impl ApplicationHandler for App {
                 render_rate_adjuster,
                 surface_configured,
                 state,
+                gpu_recovery: GpuRecovery::Ready,
                 flags,
                 last_ime_request: None,
             });
@@ -269,9 +328,17 @@ impl ApplicationHandler for App {
         if window_id != self_window_id {
             return;
         }
-        let Some(window) = &mut self.window else {
+        if matches!(event, WindowEvent::CloseRequested)
+            && (attributes.state.device_lost()
+                || attributes.gpu_recovery == GpuRecovery::Unavailable)
+        {
+            attributes.state.shutdown();
+            event_loop.exit();
             return;
-        };
+        }
+        if !attributes.ensure_gpu(window) {
+            return;
+        }
 
         let AppAttributes {
             render_rate_adjuster,
@@ -279,6 +346,7 @@ impl ApplicationHandler for App {
             state,
             flags,
             last_ime_request,
+            gpu_recovery,
         } = attributes;
 
         record_start_of_phase("state input");
@@ -403,8 +471,19 @@ impl ApplicationHandler for App {
                         }
                         state.update();
                         record_start_of_phase("state render");
-                        match futures::executor::block_on(async { state.async_render().await }) {
-                            Ok(_) => {}
+                        let frame = futures::executor::block_on(state.async_render());
+                        if state.device_lost() {
+                            attributes.ensure_gpu(window);
+                            return;
+                        }
+                        match frame {
+                            Ok(_) => {
+                                #[cfg(not(target_arch = "wasm32"))]
+                                if *gpu_recovery == GpuRecovery::AwaitingFrame {
+                                    log::info!(target: render_state::GPU_LOG_TARGET, "GPU reinitialization complete");
+                                }
+                                *gpu_recovery = GpuRecovery::Ready;
+                            }
                             // Reconfigure the surface if it's lost or outdated
                             Err(SurfaceAcquireError::Lost | SurfaceAcquireError::Outdated) => {
                                 state.redraw()
@@ -414,7 +493,19 @@ impl ApplicationHandler for App {
                                 log::warn!("Surface unavailable (timeout or occluded)")
                             }
                             Err(SurfaceAcquireError::Validation) => {
+                                #[cfg(not(target_arch = "wasm32"))]
+                                if *gpu_recovery == GpuRecovery::AwaitingFrame {
+                                    log::error!(
+                                        "Recovered GPU returned a surface validation error"
+                                    );
+                                    attributes.mark_gpu_unavailable(window.as_ref().as_ref());
+                                    return;
+                                }
                                 log::warn!("Surface validation error")
+                            }
+                            Err(SurfaceAcquireError::DeviceLost) => {
+                                attributes.ensure_gpu(window);
+                                return;
                             }
                         }
                         // 1 フレームごとに時計を更新する(時計のモードが StepByStep の場合のみ意味がある)
@@ -424,6 +515,9 @@ impl ApplicationHandler for App {
                         // この場合 render 後に post_action_queue_receiver にたまった action を処理するのが良い。
                         while let Ok(action) = state.post_action_queue_receiver.try_recv() {
                             let _ = state.action(action);
+                            if state.device_lost() {
+                                break;
+                            }
                         }
                     }
                     _ => {}
@@ -431,6 +525,10 @@ impl ApplicationHandler for App {
             }
         }
         // input イベント後に連鎖して action が発生するケースがあるのでここで処理していく
+        if state.device_lost() {
+            attributes.ensure_gpu(window);
+            return;
+        }
         while let Ok(action) = state.action_queue_receiver.try_recv() {
             match state.action(action) {
                 InputResult::InputConsumed => {
@@ -485,6 +583,10 @@ impl ApplicationHandler for App {
                 }
                 InputResult::ChangeQuarity(quarity) => state.change_quarity(quarity),
                 InputResult::Noop => {}
+            }
+            if state.device_lost() {
+                attributes.ensure_gpu(window);
+                return;
             }
         }
         if let Some(data) = state.ime_request() {
