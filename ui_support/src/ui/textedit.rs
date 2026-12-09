@@ -32,8 +32,9 @@ use crate::{
 use crate::{
     easing_value::EasingPointN,
     layout_engine::{
-        DebugModelDetails, DebugModelNode, DebugTextEditSnapshot, ImeCursorArea, Model,
-        ModelAttributes, ModelBorder, ModelOperation, ModelOperationResult, ModelSurfaceStyle,
+        ClickQuery, ClickTarget, DebugModelDetails, DebugModelNode, DebugTextEditSnapshot,
+        ImeCursorArea, Model, ModelAttributes, ModelBorder, ModelOperation, ModelOperationResult,
+        ModelSurfaceStyle,
     },
     retiring::Retiring,
     ui::{CharAttribute, Decoration},
@@ -329,6 +330,17 @@ impl Model for TextEdit {
         self.editor.operation(op)
     }
 
+    fn click_target(&mut self, query: &ClickQuery) -> Option<ClickTarget<'_>> {
+        let (character, distance_squared) = self
+            .char_states
+            .get_nearest_char(query, &self.model_attributes())?;
+        Some(ClickTarget {
+            distance_squared,
+            character,
+            model: self,
+        })
+    }
+
     fn model_operation(&mut self, op: &ModelOperation) -> ModelOperationResult {
         match op {
             ModelOperation::ChangeDirection(direction) => {
@@ -401,19 +413,12 @@ impl Model for TextEdit {
                 self.char_states.set_motion_and_color(&self.config);
                 ModelOperationResult::RequireReLayout
             }
-            ModelOperation::MoveToClick(x, y, view_projection_matrix) => {
-                if let Some(buffer_char) = self.char_states.get_nearest_char(
-                    *x,
-                    *y,
-                    view_projection_matrix,
-                    &self.model_attributes(),
-                ) {
-                    self.editor_operation(&EditorOperation::MoveTo(Caret::new_without_event(
-                        buffer_char.position,
-                        CaretType::Primary,
-                    )));
-                    self.char_states.notify_char(buffer_char, &self.config);
-                }
+            ModelOperation::MoveToClick(buffer_char) => {
+                self.editor_operation(&EditorOperation::MoveTo(Caret::new_without_event(
+                    buffer_char.position,
+                    CaretType::Primary,
+                )));
+                self.char_states.notify_char(*buffer_char, &self.config);
                 ModelOperationResult::RequireReLayout
             }
             ModelOperation::MarkAndClick(_, _, _) => todo!(),
@@ -1237,6 +1242,30 @@ impl TextEdit {
 
 #[cfg(test)]
 impl TextEdit {
+    pub(crate) fn with_test_chars(position: Vec3, characters: &[(char, Vec3)]) -> Self {
+        let mut model = Self {
+            position: position.into(),
+            ..Default::default()
+        };
+        model.editor_operation(&EditorOperation::InsertString(
+            characters.iter().map(|(c, _)| *c).collect(),
+        ));
+        let attributes = model.model_attributes();
+        for (character, (_, world_position)) in model
+            .editor
+            .buffer_chars()
+            .into_iter()
+            .flatten()
+            .zip(characters)
+        {
+            let local = *world_position - attributes.position + attributes.center.extend(0.0);
+            model
+                .char_states
+                .add_test_char(character, local, &model.config);
+        }
+        model
+    }
+
     pub(crate) fn with_test_caret(position: Vec3) -> Self {
         let mut position: EasingPointN<3> = position.into();
         position

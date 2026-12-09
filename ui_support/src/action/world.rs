@@ -1,5 +1,5 @@
+use glam::Vec2;
 use stroke_parser::{Action, ActionArgument, CommandName, CommandNamespace};
-use text_buffer::action::EditorOperation;
 
 use font_rasterizer::glyph_vertex_buffer::Direction;
 
@@ -224,11 +224,7 @@ world_processor!(WorldMoveToClick, "move-to-click", move_to_click);
 fn move_to_click(arg: &ActionArgument, context: &UiContext, world: &mut dyn World) {
     match arg {
         ActionArgument::Point((x, y)) => {
-            let (x_ratio, y_ratio) = (
-                (x / context.window_size().width as f32 * 2.0) - 1.0,
-                1.0 - (y / context.window_size().height as f32 * 2.0),
-            );
-            world.move_to_position(x_ratio, y_ratio);
+            world.move_to_position(Vec2::new(*x, *y), context.window_size(), false);
         }
         _ => { /* noop */ }
     }
@@ -242,12 +238,7 @@ world_processor!(
 fn move_to_click_with_mark(arg: &ActionArgument, context: &UiContext, world: &mut dyn World) {
     match arg {
         ActionArgument::Point((x, y)) => {
-            let (x_ratio, y_ratio) = (
-                (x / context.window_size().width as f32 * 2.0) - 1.0,
-                1.0 - (y / context.window_size().height as f32 * 2.0),
-            );
-            world.move_to_position(x_ratio, y_ratio);
-            world.editor_operation(&EditorOperation::Mark);
+            world.move_to_position(Vec2::new(*x, *y), context.window_size(), true);
         }
         _ => { /* noop */ }
     }

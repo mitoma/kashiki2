@@ -115,9 +115,8 @@ pub trait World {
     // 今フォーカスが当たっているモデルのモードを返す
     //fn current_model_mode(&self) -> Option<ModelMode>;
 
-    // カメラの位置を変更する。x_ratio, y_ratio はそれぞれ -1.0 から 1.0 までの値をとり、
-    // アプリケーションのウインドウ上の位置を表す。(0.0, 0.0) はウインドウの中心を表す。
-    fn move_to_position(&mut self, x_ratio: f32, y_ratio: f32);
+    // ウィンドウ内の物理ピクセル座標に最も近い文字へキャレットを移動する。
+    fn move_to_position(&mut self, position: Vec2, window_size: WindowSize, mark: bool);
 }
 
 pub(super) fn ime_request_for_area(

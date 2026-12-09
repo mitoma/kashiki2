@@ -3,7 +3,7 @@ use std::{path::Path, sync::LazyLock};
 use stroke_parser::{Action, ActionArgument};
 
 use crate::{
-    layout_engine::Model,
+    layout_engine::{ClickQuery, ClickTarget, Model},
     ui::{SelectBox, SelectOption},
     ui_context::UiContext,
 };
@@ -160,6 +160,10 @@ impl Model for FileChooser {
 
     fn editor_operation(&mut self, op: &text_buffer::action::EditorOperation) {
         self.select_box.editor_operation(op);
+    }
+
+    fn click_target(&mut self, query: &ClickQuery) -> Option<ClickTarget<'_>> {
+        self.select_box.click_target(query)
     }
 
     fn model_operation(

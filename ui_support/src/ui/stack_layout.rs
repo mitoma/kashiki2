@@ -7,8 +7,9 @@ use glam::Quat;
 use crate::{
     easing_value::EasingPointN,
     layout_engine::{
-        DebugModelDetails, DebugModelNode, DebugStackLayoutSnapshot, Model, ModelAttributes,
-        ModelBorder, ModelOperation, ModelOperationResult, ModelSurfaceStyle,
+        ClickQuery, ClickTarget, DebugModelDetails, DebugModelNode, DebugStackLayoutSnapshot,
+        Model, ModelAttributes, ModelBorder, ModelOperation, ModelOperationResult,
+        ModelSurfaceStyle,
     },
     ui::view_element_state::{
         BORDER_OUTSET, BorderStates, SURFACE_OUTSET, SurfaceGeometry, surface_corner_radius,
@@ -340,6 +341,13 @@ impl Model for StackLayout {
         {
             model.editor_operation(op);
         }
+    }
+
+    fn click_target(&mut self, query: &ClickQuery) -> Option<ClickTarget<'_>> {
+        self.models
+            .iter_mut()
+            .filter_map(|model| model.click_target(query))
+            .min_by(|a, b| a.distance_squared.total_cmp(&b.distance_squared))
     }
 
     fn model_operation(

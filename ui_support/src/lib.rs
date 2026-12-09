@@ -14,7 +14,6 @@ mod text_instances;
 pub mod ui;
 pub mod ui_context;
 
-use glam::Mat4;
 pub use render_state::RenderTargetResponse;
 use text_instances::BorderType;
 use ui::caret_char;
@@ -39,7 +38,6 @@ use render_state::{RenderState, RenderTargetRequest, SurfaceAcquireError};
 use ui_context::UiContext;
 
 use crate::{
-    layout_engine::Model,
     metrics_counter::{print_metrics_to_stdout, record_start_of_phase},
     render_rate_adjuster::RenderRateAdjuster,
 };
@@ -925,20 +923,6 @@ pub fn register_default_border(context: &UiContext) {
         BorderType::BottomRight.to_key(),
         include_str!("../asset/border_bottom_right.svg").to_string(),
     );
-}
-
-#[inline]
-pub(crate) fn to_ndc_position(model: &dyn Model, camera: &Camera) -> (f32, f32) {
-    let glam::Vec3 { x, y, z } = model.position();
-    let position_vec = glam::Vec3 { x, y, z };
-
-    let p = Mat4::from_translation(position_vec).mul_mat4(&Mat4::from_quat(model.rotation()));
-    let view_projection_matrix = camera.build_view_projection_matrix();
-    let calced_model_position = view_projection_matrix * p;
-    let nw = calced_model_position.w_axis;
-    let nw_x = nw.x / nw.w;
-    let nw_y = nw.y / nw.w;
-    (nw_x, nw_y)
 }
 
 /// UiSupport で利用する IME の機能はカーソル位置の通知のみ

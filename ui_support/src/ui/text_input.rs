@@ -12,7 +12,8 @@ use crate::ui_context::{CharEasingsPreset, UiContext};
 
 use crate::{
     layout_engine::{
-        DebugModelDetails, DebugModelNode, DebugTextInputSnapshot, Model, ModelBorder,
+        ClickQuery, ClickTarget, DebugModelDetails, DebugModelNode, DebugTextInputSnapshot, Model,
+        ModelBorder,
     },
     ui_context::TextContext,
 };
@@ -194,6 +195,10 @@ impl Model for TextInput {
             }
             _ => (),
         }
+    }
+
+    fn click_target(&mut self, query: &ClickQuery) -> Option<ClickTarget<'_>> {
+        self.input_text_edit_mut().click_target(query)
     }
 
     fn model_operation(

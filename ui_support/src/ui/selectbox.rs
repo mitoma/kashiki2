@@ -17,7 +17,8 @@ use crate::ui_context::{CharEasingsPreset, UiContext};
 
 use crate::{
     layout_engine::{
-        DebugModelDetails, DebugModelNode, DebugSelectBoxSnapshot, Model, ModelBorder,
+        ClickQuery, ClickTarget, DebugModelDetails, DebugModelNode, DebugSelectBoxSnapshot, Model,
+        ModelBorder,
     },
     ui_context::TextContext,
 };
@@ -431,6 +432,10 @@ impl Model for SelectBox {
             _ => (),
         }
         self.update_current_selection();
+    }
+
+    fn click_target(&mut self, query: &ClickQuery) -> Option<ClickTarget<'_>> {
+        self.layout.click_target(query)
     }
 
     fn model_operation(

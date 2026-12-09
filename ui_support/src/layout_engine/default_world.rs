@@ -1,9 +1,6 @@
-use std::{
-    collections::{BTreeMap, HashSet},
-    ops::Range,
-};
+use std::{collections::HashSet, ops::Range};
 
-use glam::{Quat, Vec3};
+use glam::{Quat, Vec2, Vec3};
 use log::info;
 use serde::Serialize;
 use text_buffer::action::EditorOperation;
@@ -19,11 +16,10 @@ use crate::ui_context::UiContext;
 use crate::{
     camera::{Camera, CameraAdjustment, CameraController, CameraOperation},
     layout_engine::{
-        DebugModelNode, Model, ModelOperation, ModelOperationResult, ModelRenderBatch,
+        ClickQuery, DebugModelNode, Model, ModelOperation, ModelOperationResult, ModelRenderBatch,
         ModelSurfaceStyle, SplitError, SwitchModelError, World, world::RemovedModelType,
     },
     retiring::{FadeOut, Retiring},
-    to_ndc_position,
 };
 
 #[derive(Debug, Clone, Serialize)]
@@ -161,21 +157,22 @@ impl DefaultWorld {
     }
 
     fn visible_models(&self) -> impl Iterator<Item = &Box<dyn Model>> {
-        let range = if self.split_panes.is_some() {
+        self.visible_model_range()
+            .filter(self.visible_model_filter())
+            .map(|index| &self.models[index])
+    }
+
+    fn visible_model_range(&self) -> Range<usize> {
+        if self.split_panes.is_some() {
             0..self.models.len()
         } else {
             self.get_surrounding_model_range()
-        };
-        self.models[range]
-            .iter()
-            .enumerate()
-            .filter_map(move |(index, model)| {
-                let visible = match self.split_panes {
-                    Some(panes) => panes.contains(&index),
-                    None => true,
-                };
-                visible.then_some(model)
-            })
+        }
+    }
+
+    fn visible_model_filter(&self) -> impl Fn(&usize) -> bool + use<> {
+        let split_panes = self.split_panes;
+        move |index| split_panes.is_none_or(|panes| panes.contains(index))
     }
 
     fn fit_split(&mut self, adjustment: CameraAdjustment) {
@@ -839,32 +836,44 @@ impl World for DefaultWorld {
         self.look_at(self.focus, CameraAdjustment::NoCare);
     }
 
-    fn move_to_position(&mut self, x_ratio: f32, y_ratio: f32) {
-        let mut distance_map: BTreeMap<usize, f32> = BTreeMap::new();
-
-        for (idx, model) in self.models.iter().enumerate() {
-            if self.split_panes.is_some_and(|panes| !panes.contains(&idx)) {
-                continue;
-            }
-            let (ndc_x, ndc_y) = to_ndc_position(model.as_ref(), &self.camera);
-            let distance = (x_ratio - ndc_x).abs().powf(2.0) + (y_ratio - ndc_y).abs().powf(2.0);
-            distance_map.insert(idx, distance);
+    fn move_to_position(&mut self, position: Vec2, window_size: WindowSize, mark: bool) {
+        if !position.is_finite() || window_size.width == 0 || window_size.height == 0 {
+            log::debug!("Ignoring click at {position:?} for viewport {window_size:?}");
+            return;
         }
-
-        let min_distance = distance_map
-            .iter()
-            .min_by(|a, b| a.1.partial_cmp(b.1).unwrap());
-
-        if let Some((idx, _)) = min_distance {
-            if idx != &self.focus {
-                self.look_at(*idx, CameraAdjustment::NoCare);
-            } else {
-                self.model_operation(&ModelOperation::MoveToClick(
-                    x_ratio,
-                    y_ratio,
-                    self.camera.build_view_projection_matrix(),
-                ));
+        let query = ClickQuery::new(
+            position,
+            window_size,
+            self.camera.build_view_projection_matrix(),
+        );
+        let range = self.visible_model_range();
+        let visible = self.visible_model_filter();
+        let clicked = if let Some(modal) = self.modal_models.last_mut() {
+            modal
+                .model
+                .click_target(&query)
+                .map(|target| (self.focus, target))
+        } else {
+            self.models[range.clone()]
+                .iter_mut()
+                .zip(range)
+                .filter(|(_, index)| visible(index))
+                .filter_map(|(model, index)| {
+                    model.click_target(&query).map(|target| (index, target))
+                })
+                .min_by(|(_, a), (_, b)| a.distance_squared.total_cmp(&b.distance_squared))
+        };
+        if let Some((index, target)) = clicked {
+            let result = target
+                .model
+                .model_operation(&ModelOperation::MoveToClick(target.character));
+            if mark {
+                target.model.editor_operation(&EditorOperation::Mark);
             }
+            if index != self.focus {
+                self.look_at(index, CameraAdjustment::NoCare);
+            }
+            self.world_updated |= mark || result != ModelOperationResult::NoCare;
         }
     }
 
@@ -1077,6 +1086,63 @@ mod font_change_tests {
     use super::*;
     use crate::easing_value::EasingPointN;
     use crate::layout_engine::{ImeCursorAnchor, world::ime_request_for_area};
+
+    #[test]
+    fn click_uses_pixel_distance_across_documents_and_moves_caret_on_first_click() {
+        let size = WindowSize::new(2000, 1000);
+        let mut world = DefaultWorld::new(size);
+        let unproject = world.camera.build_view_projection_matrix().inverse();
+        let point = |x, y| unproject.project_point3(Vec3::new(x, y, 0.5));
+        world.models = vec![
+            Box::new(crate::ui::TextEdit::with_test_chars(
+                Vec3::ZERO,
+                &[('a', point(0.08, 0.0))],
+            )),
+            Box::new(crate::ui::TextEdit::with_test_chars(
+                point(0.6, 0.0),
+                &[('b', point(0.0, -0.12)), ('c', point(0.4, 0.0))],
+            )),
+        ];
+
+        world.move_to_position(Vec2::new(1000.0, 500.0), size, false);
+        assert_eq!(world.focus, 1);
+        world.editor_operation(&EditorOperation::InsertChar('!'));
+        assert_eq!(world.models[0].to_string(), "a");
+        assert_eq!(world.models[1].to_string(), "!bc");
+    }
+
+    #[test]
+    fn click_ignores_hidden_panes_and_modal_background() {
+        let size = WindowSize::new(800, 600);
+        let mut world = DefaultWorld::new(size);
+        let click = Vec2::new(400.0, 300.0);
+        let model = |c, point| {
+            Box::new(crate::ui::TextEdit::with_test_chars(
+                Vec3::ZERO,
+                &[(c, point)],
+            ))
+        };
+        world.models = vec![
+            model('a', Vec3::X * 0.2),
+            model('b', Vec3::ZERO),
+            model('c', Vec3::X),
+        ];
+        world.split_panes = Some([0, 2]);
+
+        world.move_to_position(click, size, false);
+        world.editor_operation(&EditorOperation::InsertChar('!'));
+        assert_eq!(world.models[0].to_string(), "!a");
+        assert_eq!(world.models[1].to_string(), "b");
+
+        world.modal_models.push(ModalModel {
+            model: model('m', Vec3::Y * 0.25),
+            order: 0,
+        });
+        world.move_to_position(click, size, true);
+        world.editor_operation(&EditorOperation::InsertChar('?'));
+        assert_eq!(world.modal_models[0].model.to_string(), "?m");
+        assert_eq!(world.models[0].to_string(), "!a");
+    }
 
     #[test]
     fn ime_cursor_follows_split_focus_and_top_modal_input() {

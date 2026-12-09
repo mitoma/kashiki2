@@ -1,6 +1,6 @@
 use std::{collections::BTreeMap, collections::BTreeSet};
 
-use glam::{Mat4, Quat, Vec3};
+use glam::{Quat, Vec3};
 use rand::RngExt;
 use text_buffer::{
     buffer::{BufferChar, CellPosition},
@@ -20,7 +20,9 @@ use font_rasterizer::{
 
 use crate::{
     easing_value::EasingPointN,
-    layout_engine::{MODEL_SURFACE_SVG_KEY, ModelAttributes, ModelBorder, ModelSurfaceStyle},
+    layout_engine::{
+        ClickQuery, MODEL_SURFACE_SVG_KEY, ModelAttributes, ModelBorder, ModelSurfaceStyle,
+    },
     retiring::{Retiring, retire_deadline},
     text_instances::{BorderFragment, BorderInstances, BorderType, CaretInstances, TextInstances},
     ui_context::{CharEasings, GpuEasingConfig, RemoveCharMode, TextContext, UiContext},
@@ -658,37 +660,32 @@ impl CharStates {
 
     pub(crate) fn get_nearest_char(
         &self,
-        x_ratio: f32,
-        y_ratio: f32,
-        view_projection_matrix: &Mat4,
-        model_attribuetes: &ModelAttributes,
-    ) -> Option<BufferChar> {
-        let mut distance_map: BTreeMap<BufferChar, f32> = BTreeMap::new();
-
-        for (idx, state) in self.chars.iter() {
-            let [x, y, z] = state.position.current();
-            let pos = Mat4::from_quat(model_attribuetes.rotation)
-                .mul_mat4(&Mat4::from_translation(Vec3::new(x, y, z)))
-                .w_axis;
-            let new_position = Vec3 {
-                x: pos.x - model_attribuetes.center.x + model_attribuetes.position.x,
-                y: pos.y - model_attribuetes.center.y + model_attribuetes.position.y,
-                z: pos.z + model_attribuetes.position.z,
-            };
-            let new_position = Mat4::from_translation(new_position);
-            let calced_model_position = view_projection_matrix * new_position;
-            let nw = calced_model_position.w_axis;
-            let nw_x = nw.x / nw.w;
-            let nw_y = nw.y / nw.w;
-
-            let distance = (x_ratio - nw_x).abs().powf(2.0) + (y_ratio - nw_y).abs().powf(2.0);
-            distance_map.insert(*idx, distance);
-        }
-
-        let min_distance = distance_map
+        query: &ClickQuery,
+        model_attributes: &ModelAttributes,
+    ) -> Option<(BufferChar, f32)> {
+        self.chars
             .iter()
-            .min_by(|a, b| a.1.partial_cmp(b.1).unwrap());
-        min_distance.map(|(c, _)| *c)
+            .filter_map(|(character, state)| {
+                let position = model_attributes.rotation
+                    * Vec3::from_array(state.position.current())
+                    - model_attributes.center.extend(0.0)
+                    + model_attributes.position;
+                query
+                    .distance_squared(position)
+                    .map(|distance| (*character, distance))
+            })
+            .min_by(|(_, a), (_, b)| a.total_cmp(b))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn add_test_char(
+        &mut self,
+        character: BufferChar,
+        position: Vec3,
+        context: &TextContext,
+    ) {
+        let (state, _) = self.crate_state_and_attribute(position.to_array(), [0.0; 3], 0, context);
+        self.chars.insert(character, Box::new(state));
     }
 }
 

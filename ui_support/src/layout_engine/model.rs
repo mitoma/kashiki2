@@ -3,10 +3,10 @@ use std::sync::Arc;
 use glam::{Mat4, Quat, Vec2, Vec3};
 use phisical_layouter::CharWidthResolver;
 use serde::Serialize;
-use text_buffer::action::EditorOperation;
+use text_buffer::{action::EditorOperation, buffer::BufferChar};
 
 use font_rasterizer::{
-    glyph_instances::GlyphInstances, glyph_vertex_buffer::Direction,
+    context::WindowSize, glyph_instances::GlyphInstances, glyph_vertex_buffer::Direction,
     vector_instances::VectorInstances,
 };
 
@@ -14,6 +14,45 @@ use crate::{
     camera::Camera,
     ui_context::{CharEasingsPreset, HighlightMode, UiContext},
 };
+
+/// ウィンドウ内の物理ピクセル座標で文字候補を比較する。
+pub struct ClickQuery {
+    position: Vec2,
+    viewport: Vec2,
+    view_projection: Mat4,
+}
+
+impl ClickQuery {
+    pub(super) fn new(position: Vec2, window_size: WindowSize, view_projection: Mat4) -> Self {
+        Self {
+            position,
+            viewport: Vec2::new(window_size.width as f32, window_size.height as f32),
+            view_projection,
+        }
+    }
+
+    pub fn distance_squared(&self, world_position: Vec3) -> Option<f32> {
+        let clip = self.view_projection * world_position.extend(1.0);
+        if !clip.is_finite()
+            || clip.w <= 0.0
+            || clip.x.abs() > clip.w
+            || clip.y.abs() > clip.w
+            || !(0.0..=clip.w).contains(&clip.z)
+        {
+            return None;
+        }
+        let screen_position =
+            Vec2::new(1.0 + clip.x / clip.w, 1.0 - clip.y / clip.w) * self.viewport / 2.0;
+        Some(screen_position.distance_squared(self.position))
+    }
+}
+
+/// キャレット移動の対象となる文字と、その文字を持つモデル。
+pub struct ClickTarget<'a> {
+    pub distance_squared: f32,
+    pub character: BufferChar,
+    pub model: &'a mut dyn Model,
+}
 
 /// IME 候補ウィンドウの位置合わせに使うキャレット領域。
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -248,6 +287,9 @@ pub trait Model {
     fn update(&mut self, context: &UiContext);
     fn editor_operation(&mut self, op: &EditorOperation);
     fn model_operation(&mut self, op: &ModelOperation) -> ModelOperationResult;
+    fn click_target(&mut self, _query: &ClickQuery) -> Option<ClickTarget<'_>> {
+        None
+    }
     fn to_string(&self) -> String;
     //fn model_mode(&self) -> ModelMode;
     fn in_animation(&self) -> bool;
@@ -302,7 +344,7 @@ pub enum ModelOperation {
     // サイケデリックモードを切り替える(実験的なお遊び機能)
     TogglePsychedelic,
     // Click
-    MoveToClick(f32, f32, Mat4),
+    MoveToClick(BufferChar),
     MarkAndClick(f32, f32, Mat4),
     SetModelBorder(ModelBorder),
     SetMaxCol(usize),
