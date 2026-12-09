@@ -2,7 +2,7 @@
 title: E2E Performance
 kind: decision
 status: draft
-updated: 2026-12-09
+updated: 2026-12-10
 source_refs:
   - ../../../mise.toml
   - ../../../kashikishi/tests/e2e_scenarios.rs
@@ -119,3 +119,28 @@ Vulkan のみに限定すると約8msになる。
   これは既定の Vulkan 起動とは別のボトルネック。
 - コールドキャッシュや他GPUでの値ではない。この環境で数秒以上の通常起動遅延は再現していない。
   対策コード・恒久的なバックエンド設定はこの調査では変更していない。
+
+### 暫定対策: Windows のウィンドウ起動で Vulkan を先に試す
+
+Windows の通常ウィンドウ起動では、`WGPU_BACKEND` が未指定のときだけ
+Vulkan 単独の Instance を作ってアダプターを要求する。
+Surface 作成またはアダプター取得に失敗した場合は警告を記録し、
+従来どおりのバックエンド設定で Instance・Surface を作り直して再試行する。
+Device 作成に失敗した場合はフォールバックせず、エラーとして報告する。
+
+- 明示的な `WGPU_BACKEND` 指定は優先し、指定外のバックエンドにはフォールバックしない。
+- Windows のヘッドレス描画は既存の DX12 強制を維持する。
+- Windows 以外の初期化と、デバイス喪失からの復旧処理は変更しない。
+- 暫定処理は `GpuDevice::request_initial` の Windows 専用ブロックに隔離した。
+  wgpu 側で未使用バックエンドの初期化・列挙コストが改善されたら、このブロックを削除する。
+  関連する [gfx-rs/wgpu#9932](https://github.com/gfx-rs/wgpu/issues/9932) と
+  [gfx-rs/wgpu#10775](https://github.com/gfx-rs/wgpu/pull/10775) は DX12 の列挙対象を絞るもので、
+  この暫定対策全体を不要にする修正ではない。
+
+Windows / AMD Radeon(TM) Graphics の release バイナリで以下を確認した。
+通常起動では Vulkan のみの初期化、`WGPU_BACKEND=dx12` では DX12 の使用、
+存在しないドライバの JSON を `VK_DRIVER_FILES` / `VK_ICD_FILENAMES` に指定した場合は
+警告後の DX12 へのフォールバックを確認し、いずれも描画コマンドが送信された。
+Vulkan を明示指定した状態でドライバを無効にした場合は、指定外にフォールバックせず失敗した。
+全テストと `mise r check`、GPU テスト（初期化時の列挙対象・描画・デバイス喪失からの復旧）も成功。
+ヘッドレスは `WGPU_BACKEND=vulkan` を指定しても DX12 が使われることを確認した。

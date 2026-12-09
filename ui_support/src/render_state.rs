@@ -125,10 +125,71 @@ struct GpuDevice {
     lost: Arc<AtomicBool>,
 }
 
+struct InitialGpu {
+    instance: wgpu::Instance,
+    surface: Option<wgpu::Surface<'static>>,
+    gpu: GpuDevice,
+    adapter: wgpu::Adapter,
+}
+
 #[cfg(not(target_arch = "wasm32"))]
 pub(super) const GPU_LOG_TARGET: &str = module_path!();
 
 impl GpuDevice {
+    async fn request_initial(
+        target: &RenderTargetRequest,
+        performance_mode: bool,
+    ) -> Result<InitialGpu, GpuInitError> {
+        // 暫定対策: 未使用バックエンドの初期化・列挙を避ける。
+        // wgpu 側で改善されたらこの Windows 専用ブロックを削除する。
+        // 背景: doc/llm-wiki/decisions/e2e-performance.md
+        #[cfg(target_os = "windows")]
+        if matches!(target, RenderTargetRequest::Window { .. })
+            && wgpu::Backends::from_env().is_none()
+        {
+            let mut descriptor = InstanceDescriptor::new_without_display_handle_from_env();
+            descriptor.backends = wgpu::Backends::VULKAN;
+            match Self::request_for_target(target, descriptor, performance_mode).await {
+                Ok(gpu) => return Ok(gpu),
+                Err(err @ (GpuInitError::Surface(_) | GpuInitError::Adapter(_))) => {
+                    warn!(
+                        "Vulkan adapter initialization failed; retrying with default backends: {}",
+                        err
+                    );
+                }
+                Err(err) => return Err(err),
+            }
+        }
+
+        let mut descriptor = InstanceDescriptor::new_without_display_handle_from_env();
+        // Windows のサーフェスなし Vulkan 描画ではラスタライズされない既知の不具合がある。
+        if cfg!(target_os = "windows") && matches!(target, RenderTargetRequest::Image { .. }) {
+            descriptor.backends = wgpu::Backends::DX12;
+        }
+        Self::request_for_target(target, descriptor, performance_mode).await
+    }
+
+    async fn request_for_target(
+        target: &RenderTargetRequest,
+        descriptor: InstanceDescriptor,
+        performance_mode: bool,
+    ) -> Result<InitialGpu, GpuInitError> {
+        let instance = wgpu::Instance::new(descriptor);
+        let surface = match target {
+            RenderTargetRequest::Window { window } => {
+                Some(instance.create_surface(window.clone())?)
+            }
+            RenderTargetRequest::Image { .. } => None,
+        };
+        let (gpu, adapter) = Self::request(&instance, surface.as_ref(), performance_mode).await?;
+        Ok(InitialGpu {
+            instance,
+            surface,
+            gpu,
+            adapter,
+        })
+    }
+
     async fn request(
         instance: &wgpu::Instance,
         surface: Option<&wgpu::Surface<'_>>,
@@ -472,33 +533,17 @@ impl RenderState {
         let editor_settings = simple_state_callback.initial_editor_settings();
         let window_size = render_target_request.window_size();
 
-        // The instance is a handle to our GPU
-        // BackendBit::PRIMARY => Vulkan + Metal + DX12 + Browser WebGPU
-        let mut instance_descriptor = InstanceDescriptor::new_without_display_handle_from_env();
-        // サーフェスなし(ウィンドウなし)描画は Windows の Vulkan ドライバで描画コマンドが
-        // ラスタライズされない既知の不具合があるため、Image (headless) 用途では DX12 を強制する。
-        if cfg!(target_os = "windows")
-            && matches!(render_target_request, RenderTargetRequest::Image { .. })
-        {
-            instance_descriptor.backends = wgpu::Backends::DX12;
-        }
-        let instance = wgpu::Instance::new(instance_descriptor);
-
-        let surface = match &render_target_request {
-            RenderTargetRequest::Window { window } => {
-                Some(instance.create_surface(window.clone()).unwrap())
-            }
-            RenderTargetRequest::Image { .. } => None,
-        };
-
-        let (
-            GpuDevice {
-                device,
-                queue,
-                lost,
-            },
+        let InitialGpu {
+            instance,
+            surface,
+            gpu:
+                GpuDevice {
+                    device,
+                    queue,
+                    lost,
+                },
             adapter,
-        ) = GpuDevice::request(&instance, surface.as_ref(), performance_mode)
+        } = GpuDevice::request_initial(&render_target_request, performance_mode)
             .await
             .expect("failed to initialize GPU");
 
@@ -1160,6 +1205,19 @@ mod tests {
         window::WindowAttributes,
     };
 
+    #[test]
+    #[ignore = "GPU が必要"]
+    fn initial_headless_gpu_preserves_dx12_override() {
+        let initial = pollster::block_on(GpuDevice::request_initial(
+            &RenderTargetRequest::Image {
+                window_size: WindowSize::new(128, 128),
+            },
+            false,
+        ))
+        .unwrap();
+        assert_eq!(initial.adapter.get_info().backend, wgpu::Backend::Dx12);
+    }
+
     struct Editor {
         camera: Camera,
         text: String,
@@ -1265,6 +1323,21 @@ mod tests {
                     None,
                     None,
                 ));
+                let selected_backend = state.context.device().adapter_info().backend;
+                let expected_backends = wgpu::Backends::from_env().unwrap_or_else(|| {
+                    if selected_backend == wgpu::Backend::Vulkan {
+                        wgpu::Backends::VULKAN
+                    } else {
+                        wgpu::Backends::all()
+                    }
+                });
+                assert!(expected_backends.contains(selected_backend.into()));
+                let adapters =
+                    pollster::block_on(state.instance.enumerate_adapters(wgpu::Backends::all()));
+                assert!(!adapters.is_empty());
+                assert!(adapters.iter().all(|adapter| {
+                    expected_backends.contains(adapter.get_info().backend.into())
+                }));
                 state.resize(size);
                 state.action(Action::ImeInput("unsaved edit".into()));
                 state.update();
