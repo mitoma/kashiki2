@@ -21,7 +21,7 @@ const SCREEN_SHADER_DESCRIPTOR: wgpu::ShaderModuleDescriptor =
 const BACKGROUND_IMAGE_SHADER_DESCRIPTOR: wgpu::ShaderModuleDescriptor =
     include_wgsl!("shader/screen_shader.wgsl");
 
-pub use crate::overlap_bind_group::ScreenLens;
+pub use crate::overlap_bind_group::{ScreenLens, ScreenLensShape};
 
 #[derive(Clone, Copy, PartialEq, PartialOrd)]
 pub enum Quarity {

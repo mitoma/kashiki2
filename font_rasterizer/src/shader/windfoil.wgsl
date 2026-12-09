@@ -113,7 +113,10 @@ struct Uniforms {
     // 0 以下ならレンズなし
     u_lens_radius: f32,
     u_lens_magnification: f32,
-    u_lens_padding: vec2<f32>,
+    // 帯の法線（単位ベクトル）。ゼロなら円のレンズ
+    u_lens_band_normal: vec2<f32>,
+    // 帯の長さの半分
+    u_lens_band_half_length: f32,
 };
 
 @group(0) @binding(0)
@@ -122,9 +125,15 @@ var<uniform> u_buffer: Uniforms;
 // ---- レンズ効果 ----
 // 画面上の点 p に、中心へ lens_scale 倍だけ寄せた点のアウトラインを映す。
 // アウトラインをレンズ越しの位置で評価し直すので、拡大してもテクスチャのようにぼやけない。
+// 円のレンズは中心からの距離、帯のレンズは角の丸い長方形 (超楕円) の等高線で拡大率が決まる。
+// どちらの距離も中心からのずれに比例して伸びるので、中心に向かって一様に縮めても逆写像を 1 次元で解ける。
 
 fn lens_enabled() -> bool {
     return u_buffer.u_lens_radius > 0.0 && u_buffer.u_lens_magnification > 1.0;
+}
+
+fn lens_is_band() -> bool {
+    return any(u_buffer.u_lens_band_normal != vec2<f32>(0.0));
 }
 
 // レンズ内の位置 t (中心 0〜縁 1) で、中心からのずれを縮める倍率。
@@ -142,24 +151,41 @@ fn lens_pixel_to_ndc(pixel: vec2<f32>) -> vec2<f32> {
     return (pixel / u_buffer.u_lens_viewport - 0.5) * vec2<f32>(2.0, -2.0);
 }
 
+/// レンズの中心からのずれ (ピクセル) を、拡大率を決める距離にする。縁で u_lens_radius になる。
+fn lens_distance(offset: vec2<f32>) -> f32 {
+    if lens_is_band() {
+        let normal = u_buffer.u_lens_band_normal;
+        let along = abs(dot(offset, vec2<f32>(normal.y, -normal.x)))
+            * (u_buffer.u_lens_radius / u_buffer.u_lens_band_half_length);
+        let across = abs(dot(offset, normal));
+        // 4 乗の超楕円で、帯の中ほどは平らに、端は丸くする
+        let scale = max(along, across);
+        if scale <= 0.0 { return 0.0; }
+        let a = along / scale;
+        let b = across / scale;
+        return scale * sqrt(sqrt(a * a * a * a + b * b * b * b));
+    }
+    return length(offset);
+}
+
 fn inside_lens(ndc: vec2<f32>) -> bool {
-    return lens_enabled() && distance(ndc_to_lens_pixel(ndc), u_buffer.u_lens_center) < u_buffer.u_lens_radius;
+    return lens_enabled() && lens_distance(ndc_to_lens_pixel(ndc) - u_buffer.u_lens_center) < u_buffer.u_lens_radius;
 }
 
 /// 画面上の点 (NDC) に映る、レンズを通す前の点 (NDC)。
 fn lens_source(ndc: vec2<f32>) -> vec2<f32> {
     if !inside_lens(ndc) { return ndc; }
     let offset = ndc_to_lens_pixel(ndc) - u_buffer.u_lens_center;
-    let t = length(offset) / u_buffer.u_lens_radius;
+    let t = lens_distance(offset) / u_buffer.u_lens_radius;
     return lens_pixel_to_ndc(u_buffer.u_lens_center + offset * lens_scale(t));
 }
 
 /// lens_source の逆写像。レンズを通す前の点 (NDC) が画面上で映る位置を返す。
-/// 中心からの距離 r に対して u * lens_scale(u / R) = r を満たす u を二分法で求める。
+/// 距離 r に対して u * lens_scale(u / R) = r を満たす u を二分法で求め、ずれを u / r 倍する。
 fn lens_destination(ndc: vec2<f32>) -> vec2<f32> {
     if !inside_lens(ndc) { return ndc; }
     let offset = ndc_to_lens_pixel(ndc) - u_buffer.u_lens_center;
-    let distance_source = length(offset);
+    let distance_source = lens_distance(offset);
     if distance_source <= 0.0 { return ndc; }
     let radius = u_buffer.u_lens_radius;
     // lens_scale は 1/m〜1 なので解は r〜min(r*m, R) にある
@@ -190,7 +216,7 @@ fn lens_pixel_steps(ndc: vec2<f32>, half_pixel: vec2<f32>) -> LensPixelSteps {
 }
 
 /// NDC の矩形が画面上で覆いうる範囲。レンズ内の点は中心から最大で拡大率倍まで外へ動き、
-/// レンズの円の外へは出ないので、拡大率倍した矩形とレンズの外接矩形の共通部分を足せば覆える。
+/// レンズの外へは出ないので、拡大率倍した矩形とレンズの外接矩形の共通部分を足せば覆える。
 fn lens_expanded_bounds(bounds: ProjectedBounds) -> ProjectedBounds {
     if !lens_enabled() { return bounds; }
     // NDC は y が上向きなので、ピクセル座標にすると上下が入れ替わる
@@ -200,11 +226,20 @@ fn lens_expanded_bounds(bounds: ProjectedBounds) -> ProjectedBounds {
     let pixel_upper = max(pixel_a, pixel_b);
     let center = u_buffer.u_lens_center;
     let radius = u_buffer.u_lens_radius;
-    let nearest = clamp(center, pixel_lower, pixel_upper);
-    if distance(nearest, center) >= radius { return bounds; }
+    var lens_half_size = vec2<f32>(radius);
+    if lens_is_band() {
+        // 帯は向きに沿った長方形に収まる
+        let normal = abs(u_buffer.u_lens_band_normal);
+        lens_half_size = normal.yx * u_buffer.u_lens_band_half_length + normal * radius;
+        let nearest = clamp(center, pixel_lower, pixel_upper);
+        if any(abs(nearest - center) >= lens_half_size) { return bounds; }
+    } else {
+        let nearest = clamp(center, pixel_lower, pixel_upper);
+        if distance(nearest, center) >= radius { return bounds; }
+    }
     let magnification = u_buffer.u_lens_magnification;
-    let scaled_lower = max(center + (pixel_lower - center) * magnification, center - radius);
-    let scaled_upper = min(center + (pixel_upper - center) * magnification, center + radius);
+    let scaled_lower = max(center + (pixel_lower - center) * magnification, center - lens_half_size);
+    let scaled_upper = min(center + (pixel_upper - center) * magnification, center + lens_half_size);
     let ndc_a = lens_pixel_to_ndc(min(pixel_lower, scaled_lower));
     let ndc_b = lens_pixel_to_ndc(max(pixel_upper, scaled_upper));
     return ProjectedBounds(min(ndc_a, ndc_b), max(ndc_a, ndc_b));

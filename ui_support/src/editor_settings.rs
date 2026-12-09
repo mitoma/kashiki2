@@ -43,6 +43,70 @@ impl From<Direction> for EditorDirection {
     }
 }
 
+/// キャレット周辺を拡大するルーペの形
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(from = "EditorCaretLensSerde")]
+pub enum EditorCaretLens {
+    #[default]
+    Off,
+    /// キャレットを中心とする円形のルーペ
+    Circle,
+    /// キャレットのある行（縦書きでは列）に沿って伸びる帯状のルーペ
+    Line,
+}
+
+impl EditorCaretLens {
+    pub const ALL: [Self; 3] = [Self::Off, Self::Circle, Self::Line];
+
+    /// コマンドの引数に使う名前
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Off => "off",
+            Self::Circle => "circle",
+            Self::Line => "line",
+        }
+    }
+
+    pub fn from_name(name: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|lens| lens.name() == name)
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Off => "オフ",
+            Self::Circle => "円形ルーペ",
+            Self::Line => "行ルーペ",
+        }
+    }
+}
+
+/// 以前は ON/OFF の bool で保存していたので、その設定も読めるようにする
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum EditorCaretLensSerde {
+    Enabled(bool),
+    Lens(EditorCaretLensName),
+}
+
+#[derive(Deserialize)]
+enum EditorCaretLensName {
+    Off,
+    Circle,
+    Line,
+}
+
+impl From<EditorCaretLensSerde> for EditorCaretLens {
+    fn from(value: EditorCaretLensSerde) -> Self {
+        match value {
+            EditorCaretLensSerde::Enabled(true) => Self::Circle,
+            EditorCaretLensSerde::Enabled(false) => Self::Off,
+            EditorCaretLensSerde::Lens(EditorCaretLensName::Off) => Self::Off,
+            EditorCaretLensSerde::Lens(EditorCaretLensName::Circle) => Self::Circle,
+            EditorCaretLensSerde::Lens(EditorCaretLensName::Line) => Self::Line,
+        }
+    }
+}
+
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum EditorOutlineFillRule {
     EvenOdd,
@@ -323,8 +387,8 @@ pub struct EditorSettings {
     pub color_theme: EditorColorTheme,
     pub global_direction: EditorDirection,
     pub outline_fill_rule: EditorOutlineFillRule,
-    /// フォーカス中のキャレット周辺をレンズのように拡大する
-    pub caret_lens: bool,
+    /// フォーカス中のキャレット周辺を拡大するルーペ
+    pub caret_lens: EditorCaretLens,
     pub base_text_context: EditorTextContextSettings,
     pub profiles: EditorSettingsProfiles,
 }
@@ -405,6 +469,21 @@ mod tests {
             let restored: EditorSettings = serde_json::from_value(serialized).unwrap();
             assert_eq!(restored.global_direction(), Direction::Vertical);
             assert_eq!(restored.base_text_context.max_col, 42);
+        }
+    }
+
+    #[test]
+    fn caret_lens_reads_legacy_bool_and_round_trips() {
+        let caret_lens = |value: serde_json::Value| {
+            serde_json::from_value::<EditorSettings>(serde_json::json!({ "caret_lens": value }))
+                .unwrap()
+                .caret_lens
+        };
+        assert_eq!(caret_lens(serde_json::json!(true)), EditorCaretLens::Circle);
+        assert_eq!(caret_lens(serde_json::json!(false)), EditorCaretLens::Off);
+        for lens in EditorCaretLens::ALL {
+            let serialized = serde_json::to_value(lens).unwrap();
+            assert_eq!(caret_lens(serialized), lens);
         }
     }
 }

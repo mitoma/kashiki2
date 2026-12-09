@@ -1116,7 +1116,7 @@ impl RenderState {
     }
 
     fn update_caret_lens(&mut self) {
-        let enabled = self.context.editor_settings().caret_lens;
+        let mode = self.context.editor_settings().caret_lens;
         let (area, view_projection) = match self.simple_state_callback.world() {
             Some(world) => (
                 world.ime_cursor_area(),
@@ -1124,9 +1124,9 @@ impl RenderState {
             ),
             None => (None, glam::Mat4::IDENTITY),
         };
-        let lens =
-            self.caret_lens
-                .update(enabled, area, view_projection, self.context.window_size());
+        let lens = self
+            .caret_lens
+            .update(mode, area, view_projection, self.context.window_size());
         self.rasterizer_pipeline.set_screen_lens(lens);
     }
 

@@ -61,8 +61,8 @@
     },
     {
         "namespace": "system",
-        "name": "toggle-caret-lens",
-        "description": "キャレット周辺を拡大するレンズ効果の切り替え"
+        "name": "change-caret-lens-ui",
+        "description": "キャレット周辺を拡大するルーペの変更"
     },
     {
         "namespace": "system",

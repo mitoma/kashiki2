@@ -12,6 +12,7 @@ use font_rasterizer::{
 
 use crate::{
     camera::CameraAdjustment,
+    editor_settings::EditorCaretLens,
     layout_engine::{Model, World},
     ui::{FileChooser, SelectBox, SelectOption},
     ui_context::UiContext,
@@ -279,23 +280,69 @@ impl ActionProcessor for SystemChangeOutlineFillRule {
     }
 }
 
-pub struct SystemToggleCaretLens;
-impl ActionProcessor for SystemToggleCaretLens {
+pub struct SystemChangeCaretLensUi;
+impl ActionProcessor for SystemChangeCaretLensUi {
     fn namespace(&self) -> CommandNamespace {
         "system".into()
     }
 
     fn name(&self) -> CommandName {
-        "toggle-caret-lens".into()
+        "change-caret-lens-ui".into()
     }
 
     fn process(
         &self,
         _arg: &ActionArgument,
         context: &UiContext,
+        world: &mut dyn World,
+    ) -> InputResult {
+        let options = EditorCaretLens::ALL
+            .into_iter()
+            .map(|lens| {
+                SelectOption::new(
+                    lens.label().to_string(),
+                    Action::new_command_with_argument("system", "change-caret-lens", lens.name()),
+                )
+            })
+            .collect();
+        let model = SelectBox::new_without_action_name(
+            context,
+            "キャレットのルーペを選択してください".to_string(),
+            options,
+            None,
+        );
+        context.register_string(model.to_string());
+        world.add_modal(Box::new(model));
+        world.re_layout();
+        world.look_modal(CameraAdjustment::FitBoth);
+
+        InputResult::InputConsumed
+    }
+}
+
+pub struct SystemChangeCaretLens;
+impl ActionProcessor for SystemChangeCaretLens {
+    fn namespace(&self) -> CommandNamespace {
+        "system".into()
+    }
+
+    fn name(&self) -> CommandName {
+        "change-caret-lens".into()
+    }
+
+    fn process(
+        &self,
+        arg: &ActionArgument,
+        context: &UiContext,
         _world: &mut dyn World,
     ) -> InputResult {
-        context.update_editor_settings(|settings| settings.caret_lens = !settings.caret_lens);
+        let ActionArgument::String(name) = arg else {
+            return InputResult::Noop;
+        };
+        let Some(lens) = EditorCaretLens::from_name(name) else {
+            return InputResult::Noop;
+        };
+        context.update_editor_settings(|settings| settings.caret_lens = lens);
         InputResult::InputConsumed
     }
 }
