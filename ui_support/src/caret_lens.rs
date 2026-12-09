@@ -15,19 +15,12 @@ const MAX_RADIUS_RATIO: f32 = 0.35;
 
 /// フォーカス中のキャレットを追いかけるレンズ効果の状態。
 ///
-/// キャレットの目標位置はワールド座標でイージングし、毎フレーム現在のカメラで投影する。
-/// 画面座標でイージングしないのは、カメラの移動中もレンズが文字に追従するようにするため。
+/// キャレットはアニメーション途中の現在位置（ワールド座標）を受け取り、毎フレーム現在のカメラで投影する。
+/// キャレット自身のイージングに乗るので、レンズ側では位置をイージングしない。
 pub(crate) struct CaretLens {
-    caret: EasingPointN<3>,
     strength: EasingPointN<1>,
-    visible: bool,
+    caret: Option<Vec3>,
     caret_length: f32,
-}
-
-fn caret_easing(caret: Vec3) -> EasingPointN<3> {
-    let mut easing = EasingPointN::new(caret.to_array());
-    easing.update_duration_and_easing_func(Duration::from_millis(250), nenobi::functions::sin_out);
-    easing
 }
 
 impl Default for CaretLens {
@@ -38,9 +31,8 @@ impl Default for CaretLens {
             nenobi::functions::sin_in_out,
         );
         Self {
-            caret: caret_easing(Vec3::ZERO),
             strength,
-            visible: false,
+            caret: None,
             caret_length: 0.0,
         }
     }
@@ -55,34 +47,20 @@ impl CaretLens {
         view_projection: Mat4,
         window_size: WindowSize,
     ) -> Option<ScreenLens> {
-        match area.filter(|_| enabled) {
-            Some(area) => {
-                if self.visible {
-                    self.caret.update(area.caret.to_array());
-                } else {
-                    // 非表示からの再表示では前回の位置から滑らせず、その場でフェードインする
-                    self.caret = caret_easing(area.caret);
-                }
-                self.visible = true;
-                self.caret_length = projected_caret_length(&area, view_projection, window_size)
-                    .unwrap_or(self.caret_length);
-                self.strength.update([1.0]);
-            }
-            None => {
-                self.visible = false;
-                self.strength.update([0.0]);
-            }
+        let visible = enabled && area.is_some();
+        if let Some(area) = area {
+            self.caret = Some(area.caret);
+            self.caret_length = projected_caret_length(&area, view_projection, window_size)
+                .unwrap_or(self.caret_length);
         }
+        self.strength.update([if visible { 1.0 } else { 0.0 }]);
 
         let [strength] = self.strength.current();
         if strength <= f32::EPSILON {
             return None;
         }
-        let center = project(
-            Vec3::from_array(self.caret.current()),
-            view_projection,
-            window_size,
-        )?;
+        // フォーカスが外れてフェードアウトする間は、最後に見えていた位置に残す
+        let center = project(self.caret?, view_projection, window_size)?;
         Some(ScreenLens {
             center: center.to_array(),
             radius: lens_radius(self.caret_length, window_size),
@@ -153,7 +131,7 @@ mod tests {
         let area = caret_area(Vec3::new(0.5, 0.5, 0.0), 0.05);
 
         lens.update(true, Some(area), Mat4::IDENTITY, size);
-        assert_eq!(lens.caret.last(), [0.5, 0.5, 0.0]);
+        assert_eq!(lens.caret, Some(Vec3::new(0.5, 0.5, 0.0)));
         assert_eq!(
             project(Vec3::new(0.5, 0.5, 0.0), Mat4::IDENTITY, size),
             Some(Vec2::new(600.0, 150.0))

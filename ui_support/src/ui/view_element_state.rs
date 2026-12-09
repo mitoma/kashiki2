@@ -726,6 +726,11 @@ impl CaretStates {
         self.main_caret.as_ref().map(|(_, s)| s.position.last())
     }
 
+    /// アニメーション途中の、いま描画されているメインキャレットの位置
+    pub(crate) fn main_caret_current_position(&self) -> Option<[f32; 3]> {
+        self.main_caret.as_ref().map(|(_, s)| s.position.current())
+    }
+
     pub(crate) fn main_caret_geometry(&self) -> Option<([f32; 3], [f32; 2])> {
         self.main_caret
             .as_ref()

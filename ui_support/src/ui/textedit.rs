@@ -183,7 +183,11 @@ impl Model for TextEdit {
         // キャレットの位置は挿入位置そのものなので、行の幅（縦書きでは列の幅）だけを持つ
         // 幅 0 の矩形を IME に伝える
         let mut local = Vec3::from_array(position) - Vec3::new(bound_x / 2.0, -bound_y / 2.0, 0.0);
-        let caret = model_position + rotation * local;
+        // caret は描画中のキャレットに追従させたいので、文字の描画と同じく現在値で計算する
+        let [x, y, z] = self.caret_states.main_caret_current_position()?;
+        let attributes = self.model_attributes();
+        let caret = attributes.position
+            + attributes.rotation * Vec3::new(x - attributes.center.x, y - attributes.center.y, z);
         let line_size = glam::Vec2::from_array(scale) * glam::Vec2::from_array(self.world_scale);
         let mut screen_offset = glam::Vec2::ZERO;
         let half = match self.config.direction {
