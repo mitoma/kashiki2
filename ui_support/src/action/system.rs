@@ -279,6 +279,27 @@ impl ActionProcessor for SystemChangeOutlineFillRule {
     }
 }
 
+pub struct SystemToggleCaretLens;
+impl ActionProcessor for SystemToggleCaretLens {
+    fn namespace(&self) -> CommandNamespace {
+        "system".into()
+    }
+
+    fn name(&self) -> CommandName {
+        "toggle-caret-lens".into()
+    }
+
+    fn process(
+        &self,
+        _arg: &ActionArgument,
+        context: &UiContext,
+        _world: &mut dyn World,
+    ) -> InputResult {
+        context.update_editor_settings(|settings| settings.caret_lens = !settings.caret_lens);
+        InputResult::InputConsumed
+    }
+}
+
 pub struct SystemChangeGlobalDirection;
 impl ActionProcessor for SystemChangeGlobalDirection {
     fn namespace(&self) -> CommandNamespace {

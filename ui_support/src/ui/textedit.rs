@@ -183,6 +183,7 @@ impl Model for TextEdit {
         // キャレットの位置は挿入位置そのものなので、行の幅（縦書きでは列の幅）だけを持つ
         // 幅 0 の矩形を IME に伝える
         let mut local = Vec3::from_array(position) - Vec3::new(bound_x / 2.0, -bound_y / 2.0, 0.0);
+        let caret = model_position + rotation * local;
         let line_size = glam::Vec2::from_array(scale) * glam::Vec2::from_array(self.world_scale);
         let mut screen_offset = glam::Vec2::ZERO;
         let half = match self.config.direction {
@@ -205,6 +206,7 @@ impl Model for TextEdit {
         Some(ImeCursorArea {
             corners,
             screen_offset,
+            caret,
         })
     }
 
@@ -1317,6 +1319,7 @@ mod font_change_tests {
                 }
             };
             assert!((center - Vec3::new(1.0, 2.0 + shift, 0.0)).length() < 1e-5);
+            assert!((ime_area.caret - Vec3::new(1.0, 2.0, 0.0)).length() < 1e-5);
             assert_eq!(
                 ime_area.screen_offset,
                 glam::Vec2::new(screen_offset_x, 0.0)

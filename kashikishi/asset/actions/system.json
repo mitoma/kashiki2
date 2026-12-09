@@ -61,6 +61,11 @@
     },
     {
         "namespace": "system",
+        "name": "toggle-caret-lens",
+        "description": "キャレット周辺を拡大するレンズ効果の切り替え"
+    },
+    {
+        "namespace": "system",
         "name": "exit",
         "description": "炊紙を終了する"
     }

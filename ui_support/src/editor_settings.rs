@@ -323,6 +323,8 @@ pub struct EditorSettings {
     pub color_theme: EditorColorTheme,
     pub global_direction: EditorDirection,
     pub outline_fill_rule: EditorOutlineFillRule,
+    /// フォーカス中のキャレット周辺をレンズのように拡大する
+    pub caret_lens: bool,
     pub base_text_context: EditorTextContextSettings,
     pub profiles: EditorSettingsProfiles,
 }
