@@ -288,7 +288,7 @@ pub async fn run(args: Args) {
         window_size,
         config,
         ActionRecorder::new(record_repository),
-        true,
+        false,
     );
     let support = SimpleStateSupport {
         window_icon: icon,
