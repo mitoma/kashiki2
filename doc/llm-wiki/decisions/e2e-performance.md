@@ -2,7 +2,7 @@
 title: E2E Performance
 kind: decision
 status: draft
-updated: 2026-11-01
+updated: 2026-12-09
 source_refs:
   - ../../../mise.toml
   - ../../../kashikishi/tests/e2e_scenarios.rs
@@ -64,3 +64,58 @@ E2E（`mise r e2e`）の高速化は、現時点では見送る（保留）。
 
 - `kashikishi.exe` は release では `windows_subsystem = "windows"` になるため、PowerShell から `& exe ...` で起動すると終了を待たずに戻る。計測では `Start-Process -Wait` を使う
 - ログは標準出力ではなく `%LOCALAPPDATA%\kashikishi\logs\kashikishi.log` に出力される
+
+## 2026-12-09: 通常のウィンドウ起動の調査
+
+上記のヘッドレス調査とは別に、Windows / AMD Radeon(TM) Graphics / wgpu 30.0.2 で、
+`cargo build --release -p kashikishi` のバイナリを直接起動して計測した。
+設定・フォント名・グリフ・ドライバの既存キャッシュは削除していない。
+一時的に `main`、`RenderState::new`、最初の `update` / `async_render` に
+`Instant` とミリ秒精度のログを追加し、計測後に撤去した。
+各プロセスは最初の present を確認してからウィンドウの終了要求で正常終了させた。
+
+時間は **main の先頭から最初の `Queue::present` の呼び出しが戻るまで**。
+ビルド・OS のプロセス起動前処理・画面への実際の走査完了・演出の完了は含まない。
+
+| 環境変数 | 使用バックエンド | 時間 | 回数 |
+|---|---|---|---|
+| 指定なし | Vulkan | 708〜836ms | 6 |
+| `WGPU_BACKEND=vulkan` | Vulkan | 325〜362ms | 3 |
+| `WGPU_BACKEND=vulkan,dx12` | Vulkan | 635ms | 1 |
+| `WGPU_BACKEND=dx12` | DX12 | 1744〜1746ms | 2 |
+| `WGPU_BACKEND=dx12`, `WGPU_DEBUG=1` | DX12 | 1510〜1557ms | 2 |
+
+### 主因は未使用バックエンドも含む初期化・アダプター列挙
+
+`RenderState::new` は `InstanceDescriptor::new_without_display_handle_from_env()` を使う。
+既定では全バックエンドが要求され、この環境では Vulkan・DX12・GL の Instance が生成された。
+wgpu の `request_adapter` は有効なバックエンドすべてのアダプターを列挙してから選択するため、
+最終的に Vulkan を使う場合でも DX12・GL の準備と列挙の時間がかかる。
+詳細ログでも Vulkan、DX12（GPU と Microsoft Basic Render Driver）、GL の4候補を確認した。
+
+| 処理 | 既定設定の詳細計測3回 | Vulkan のみに限定した詳細計測1回 |
+|---|---|---|
+| Instance 生成 | 158〜177ms | 49ms |
+| アダプター選択（Surface 作成後） | 257〜286ms | 8ms |
+| 選択後の Device 作成 | 30〜38ms | 32ms |
+
+既定設定の詳細ログでは GL の Instance 生成だけで約102msかかっていた。
+GL を除いた `vulkan,dx12` でもアダプター選択に約270msかかり、
+Vulkan のみに限定すると約8msになる。
+したがって、この環境では追加バックエンドの初期化・列挙を避けることが最優先の改善候補となる。
+ただし Vulkan 固定を全環境に適用すると互換性を変えるため、実装時は GPU 選択方針や
+失敗時のフォールバック、ユーザー指定の環境変数との整合性を別途検討する。
+
+### その他の内訳と注意点
+
+- 通常起動のフォント準備全体は約10〜13ms、フォント一覧は382ファイルすべてキャッシュに当たり約1〜2ms。
+- Vulkan の初期パイプライン生成は約12〜19ms。最初の描画処理全体も約15〜18msで、
+  そのうちグリフ登録が約5〜6ms、SVG登録が約7〜8ms。描画自体は主因ではない。
+- 最初の present 前に `2862x1503` → `1000x750` の2回のリサイズが発生した。
+  Surface の再設定などを含むリサイズ処理は計約60〜77ms、パイプライン再構築部分は各約6〜10ms。
+  初期の `256x256` 用と合わせてパイプラインが3回生成されるため、二次的な改善候補。
+- 現在の通常ウィンドウ起動では、以前のヘッドレス調査にあった約25秒のコンパイル待ちは再現しなかった。
+  DX12 指定では初期パイプライン生成に約1.17〜1.18秒かかるが、
+  これは既定の Vulkan 起動とは別のボトルネック。
+- コールドキャッシュや他GPUでの値ではない。この環境で数秒以上の通常起動遅延は再現していない。
+  対策コード・恒久的なバックエンド設定はこの調査では変更していない。
