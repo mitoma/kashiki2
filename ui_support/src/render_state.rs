@@ -508,6 +508,8 @@ pub(crate) struct RenderState {
     simple_state_callback: Box<dyn SimpleStateCallback>,
     ime_cursor_anchor: ImeCursorAnchor,
     caret_lens: CaretLens,
+    /// ウィンドウ上のマウスポインタの位置（物理ピクセル）。ウィンドウ外なら None
+    pointer_position: Option<glam::Vec2>,
 
     background_color: EasingPointN<4>,
     background_image: Option<DynamicImage>,
@@ -688,6 +690,7 @@ impl RenderState {
             simple_state_callback,
             ime_cursor_anchor: ImeCursorAnchor::default(),
             caret_lens: CaretLens::default(),
+            pointer_position: None,
 
             background_color,
             background_image: background_image.clone(),
@@ -965,10 +968,24 @@ impl RenderState {
     }
 
     pub(crate) fn input(&mut self, event: &WindowEvent) -> InputResult {
+        match event {
+            WindowEvent::PointerMoved { position, .. } => {
+                self.set_pointer_position(Some(glam::Vec2::new(
+                    position.x as f32,
+                    position.y as f32,
+                )));
+            }
+            WindowEvent::PointerLeft { .. } => self.set_pointer_position(None),
+            _ => {}
+        }
         if let (WindowEvent::Ime(ime), Some(world)) = (event, self.simple_state_callback.world()) {
             self.ime_cursor_anchor.observe_ime_event(ime, world);
         }
         self.simple_state_callback.input(&self.context, event)
+    }
+
+    pub(crate) fn set_pointer_position(&mut self, position: Option<glam::Vec2>) {
+        self.pointer_position = position;
     }
 
     pub(crate) fn action(&mut self, action: Action) -> InputResult {
@@ -1124,9 +1141,13 @@ impl RenderState {
             ),
             None => (None, glam::Mat4::IDENTITY),
         };
-        let lens = self
-            .caret_lens
-            .update(mode, area, view_projection, self.context.window_size());
+        let lens = self.caret_lens.update(
+            mode,
+            area,
+            self.pointer_position,
+            view_projection,
+            self.context.window_size(),
+        );
         self.rasterizer_pipeline.set_screen_lens(lens);
     }
 

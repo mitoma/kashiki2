@@ -53,10 +53,12 @@ pub enum EditorCaretLens {
     Circle,
     /// キャレットのある行（縦書きでは列）に沿って伸びる帯状のルーペ
     Line,
+    /// マウスポインタを中心とする円形のルーペ
+    Mouse,
 }
 
 impl EditorCaretLens {
-    pub const ALL: [Self; 3] = [Self::Off, Self::Circle, Self::Line];
+    pub const ALL: [Self; 4] = [Self::Off, Self::Circle, Self::Line, Self::Mouse];
 
     /// コマンドの引数に使う名前
     pub fn name(self) -> &'static str {
@@ -64,6 +66,7 @@ impl EditorCaretLens {
             Self::Off => "off",
             Self::Circle => "circle",
             Self::Line => "line",
+            Self::Mouse => "mouse",
         }
     }
 
@@ -76,6 +79,7 @@ impl EditorCaretLens {
             Self::Off => "オフ",
             Self::Circle => "円形ルーペ",
             Self::Line => "行ルーペ",
+            Self::Mouse => "マウスルーペ",
         }
     }
 }
@@ -93,6 +97,7 @@ enum EditorCaretLensName {
     Off,
     Circle,
     Line,
+    Mouse,
 }
 
 impl From<EditorCaretLensSerde> for EditorCaretLens {
@@ -103,6 +108,7 @@ impl From<EditorCaretLensSerde> for EditorCaretLens {
             EditorCaretLensSerde::Lens(EditorCaretLensName::Off) => Self::Off,
             EditorCaretLensSerde::Lens(EditorCaretLensName::Circle) => Self::Circle,
             EditorCaretLensSerde::Lens(EditorCaretLensName::Line) => Self::Line,
+            EditorCaretLensSerde::Lens(EditorCaretLensName::Mouse) => Self::Mouse,
         }
     }
 }
@@ -387,7 +393,7 @@ pub struct EditorSettings {
     pub color_theme: EditorColorTheme,
     pub global_direction: EditorDirection,
     pub outline_fill_rule: EditorOutlineFillRule,
-    /// フォーカス中のキャレット周辺を拡大するルーペ
+    /// フォーカス中のキャレットやマウスポインタの周辺を拡大するルーペ
     pub caret_lens: EditorCaretLens,
     pub base_text_context: EditorTextContextSettings,
     pub profiles: EditorSettingsProfiles,

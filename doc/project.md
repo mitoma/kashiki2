@@ -141,6 +141,7 @@ Windows では `cargo test -p ui_support lost_device_recovers_without_resetting_
 ```
 
 - `action_recorder:wait` は固定時計で指定したミリ秒だけ待ちます。アニメーションが落ち着くよう、スナップショットの前に入れます
+- `action_recorder:pointer`（例 `{"Command":["action_recorder","pointer",{"Point":[610.0,300.0]}]}`）はヘッドレス実行でマウスポインタの位置（ウィンドウ左上原点の物理ピクセル）を指定します
 - シナリオの末尾に `system:exit` がなければ自動で追加します
 - 日付の挿入やクリップボードなど、環境に依存する操作はシナリオで使わないでください
 - psychedelic などの演出が使う乱数 (`font_rasterizer::random::rng`) は、ヘッドレス実行では固定シードになるので、シナリオで使っても毎回同じ結果になります

@@ -23,11 +23,14 @@ const MAX_BAND_HALF_LENGTH_RATIO: f32 = 0.45;
 const MIN_RADIUS_PX: f32 = 24.0;
 /// ウィンドウの短辺に対するレンズ半径の上限
 const MAX_RADIUS_RATIO: f32 = 0.35;
+/// キャレットが一度も見えていないときにマウスルーペの大きさの基準にする長さ
+const FALLBACK_CARET_LENGTH_PX: f32 = 32.0;
 
-/// フォーカス中のキャレットを追いかけるレンズ効果の状態。
+/// フォーカス中のキャレット、またはマウスポインタを追いかけるレンズ効果の状態。
 ///
 /// キャレットはアニメーション途中の現在位置（ワールド座標）を受け取り、毎フレーム現在のカメラで投影する。
 /// キャレット自身のイージングに乗るので、レンズ側では位置をイージングしない。
+/// マウスルーペはポインタにそのまま追従し、大きさはキャレットの長さ（= 画面上の文字の大きさ）に合わせる。
 pub(crate) struct CaretLens {
     strength: EasingPointN<1>,
     /// 最後に有効だった形。オフにしてフェードアウトする間もこの形で描く
@@ -36,6 +39,8 @@ pub(crate) struct CaretLens {
     /// 画面上のキャレットの向き（行の高さ方向、縦書きでは列の幅方向）
     caret_axis: Option<Vec2>,
     caret_length: f32,
+    /// 最後に見えていたマウスポインタの位置（物理ピクセル）
+    pointer: Option<Vec2>,
 }
 
 impl Default for CaretLens {
@@ -51,23 +56,30 @@ impl Default for CaretLens {
             caret: None,
             caret_axis: None,
             caret_length: 0.0,
+            pointer: None,
         }
     }
 }
 
 impl CaretLens {
     /// 毎フレーム呼び出し、シェーダーに渡すレンズを返す。効果が無いときは None。
+    /// pointer はウィンドウ上のマウスポインタの位置（物理ピクセル）で、ウィンドウ外なら None。
     pub(crate) fn update(
         &mut self,
         mode: EditorCaretLens,
         area: Option<ImeCursorArea>,
+        pointer: Option<Vec2>,
         view_projection: Mat4,
         window_size: WindowSize,
     ) -> Option<ScreenLens> {
         if mode != EditorCaretLens::Off {
             self.mode = mode;
         }
-        let visible = mode != EditorCaretLens::Off && area.is_some();
+        let visible = match mode {
+            EditorCaretLens::Off => false,
+            EditorCaretLens::Circle | EditorCaretLens::Line => area.is_some(),
+            EditorCaretLens::Mouse => pointer.is_some(),
+        };
         if let Some(area) = area {
             self.caret = Some(area.caret);
             if let Some(axis) = projected_caret_axis(&area, view_projection, window_size) {
@@ -75,14 +87,20 @@ impl CaretLens {
                 self.caret_axis = Some(axis);
             }
         }
+        if pointer.is_some() {
+            self.pointer = pointer;
+        }
         self.strength.update([if visible { 1.0 } else { 0.0 }]);
 
         let [strength] = self.strength.current();
         if strength <= f32::EPSILON {
             return None;
         }
-        // フォーカスが外れてフェードアウトする間は、最後に見えていた位置に残す
-        let center = project(self.caret?, view_projection, window_size)?;
+        // フォーカスが外れたりポインタがウィンドウから出たりしてフェードアウトする間は、最後に見えていた位置に残す
+        let center = match self.mode {
+            EditorCaretLens::Mouse => self.pointer?,
+            _ => project(self.caret?, view_projection, window_size)?,
+        };
         let (shape, radius) = self.shape(window_size)?;
         Some(ScreenLens {
             center: center.to_array(),
@@ -102,6 +120,17 @@ impl CaretLens {
                 ScreenLensShape::Circle,
                 lens_radius(self.caret_length, RADIUS_PER_CARET_LENGTH, window_size),
             )),
+            EditorCaretLens::Mouse => {
+                let caret_length = if self.caret_length > 0.0 {
+                    self.caret_length
+                } else {
+                    FALLBACK_CARET_LENGTH_PX
+                };
+                Some((
+                    ScreenLensShape::Circle,
+                    lens_radius(caret_length, RADIUS_PER_CARET_LENGTH, window_size),
+                ))
+            }
             EditorCaretLens::Line => {
                 // 書き進む方向はキャレットの向きに垂直
                 let axis = self.caret_axis?;
@@ -183,7 +212,13 @@ mod tests {
         let mut lens = CaretLens::default();
         let area = caret_area(Vec3::new(0.5, 0.5, 0.0), 0.05);
 
-        lens.update(EditorCaretLens::Circle, Some(area), Mat4::IDENTITY, size);
+        lens.update(
+            EditorCaretLens::Circle,
+            Some(area),
+            None,
+            Mat4::IDENTITY,
+            size,
+        );
         assert_eq!(lens.caret, Some(Vec3::new(0.5, 0.5, 0.0)));
         assert_eq!(
             project(Vec3::new(0.5, 0.5, 0.0), Mat4::IDENTITY, size),
@@ -201,7 +236,13 @@ mod tests {
         let size = WindowSize::new(800, 600);
         let band_direction = |area: ImeCursorArea| {
             let mut lens = CaretLens::default();
-            lens.update(EditorCaretLens::Line, Some(area), Mat4::IDENTITY, size);
+            lens.update(
+                EditorCaretLens::Line,
+                Some(area),
+                None,
+                Mat4::IDENTITY,
+                size,
+            );
             match lens.shape(size) {
                 Some((ScreenLensShape::Band { direction, .. }, _)) => Vec2::from_array(direction),
                 shape => panic!("line lens must be a band: {shape:?}"),
@@ -232,6 +273,35 @@ mod tests {
     }
 
     #[test]
+    fn mouse_lens_follows_pointer_and_ignores_caret() {
+        let size = WindowSize::new(800, 600);
+        let mut lens = CaretLens::default();
+        let pointer = Vec2::new(123.0, 456.0);
+        let area = Some(caret_area(Vec3::new(0.5, 0.5, 0.0), 0.05));
+        // ポインタがウィンドウ外ならキャレットがあっても出さない
+        lens.update(EditorCaretLens::Mouse, area, None, Mat4::IDENTITY, size);
+        assert_eq!(lens.strength.last(), [0.0]);
+
+        lens.update(
+            EditorCaretLens::Mouse,
+            area,
+            Some(pointer),
+            Mat4::IDENTITY,
+            size,
+        );
+        assert_eq!(lens.strength.last(), [1.0]);
+        assert_eq!(lens.pointer, Some(pointer));
+        // 大きさはキャレットの長さ（30px）に合わせた円
+        assert_eq!(
+            lens.shape(size),
+            Some((
+                ScreenLensShape::Circle,
+                lens_radius(30.0, RADIUS_PER_CARET_LENGTH, size)
+            ))
+        );
+    }
+
+    #[test]
     fn lens_is_none_when_disabled_or_caret_is_behind_camera() {
         let size = WindowSize::new(800, 600);
         let mut lens = CaretLens::default();
@@ -239,13 +309,14 @@ mod tests {
             lens.update(
                 EditorCaretLens::Off,
                 Some(caret_area(Vec3::ZERO, 0.1)),
+                None,
                 Mat4::IDENTITY,
                 size
             )
             .is_none()
         );
         assert!(
-            lens.update(EditorCaretLens::Circle, None, Mat4::IDENTITY, size)
+            lens.update(EditorCaretLens::Circle, None, None, Mat4::IDENTITY, size)
                 .is_none()
         );
         let behind = Mat4::from_cols_array(&[

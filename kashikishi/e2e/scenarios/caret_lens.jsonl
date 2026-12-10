@@ -21,7 +21,11 @@
 {"Command":["system","change-global-direction","None"]}
 {"Command":["action_recorder","wait",{"Integer":1500}]}
 {"Command":["action_recorder","snapshot",{"String":"05_line_lens_vertical"}]}
+{"Command":["action_recorder","pointer",{"Point":[610.0,300.0]}]}
+{"Command":["system","change-caret-lens",{"String":"mouse"}]}
+{"Command":["action_recorder","wait",{"Integer":1500}]}
+{"Command":["action_recorder","snapshot",{"String":"06_mouse_lens"}]}
 {"Command":["system","change-caret-lens",{"String":"off"}]}
 {"Command":["action_recorder","wait",{"Integer":1500}]}
-{"Command":["action_recorder","snapshot",{"String":"06_lens_off_again"}]}
+{"Command":["action_recorder","snapshot",{"String":"07_lens_off_again"}]}
 {"Command":["system","exit","None"]}

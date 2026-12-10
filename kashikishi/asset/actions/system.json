@@ -62,7 +62,7 @@
     {
         "namespace": "system",
         "name": "change-caret-lens-ui",
-        "description": "キャレット周辺を拡大するルーペの変更"
+        "description": "キャレットやマウス周辺を拡大するルーペの変更"
     },
     {
         "namespace": "system",
