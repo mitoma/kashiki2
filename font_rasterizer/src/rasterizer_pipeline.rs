@@ -21,6 +21,8 @@ const SCREEN_SHADER_DESCRIPTOR: wgpu::ShaderModuleDescriptor =
 const BACKGROUND_IMAGE_SHADER_DESCRIPTOR: wgpu::ShaderModuleDescriptor =
     include_wgsl!("shader/screen_shader.wgsl");
 
+pub use crate::overlap_bind_group::{ScreenLens, ScreenLensShape};
+
 #[derive(Clone, Copy, PartialEq, PartialOrd)]
 pub enum Quarity {
     /// 2 倍サンプリングする(アンチエイリアスあり)
@@ -468,6 +470,12 @@ impl RasterizerPipeline {
         });
 
         self.shader_art_pipeline = Some(pipeline);
+    }
+
+    /// 文字やベクター図形を描くときのレンズ効果を設定する。`None` で解除する。
+    /// 背景画像やシェーダーアートには掛からない。次の `update_buffer` で GPU に反映される。
+    pub fn set_screen_lens(&mut self, lens: Option<ScreenLens>) {
+        self.rasterizer_renderrer.overlap_bind_group.set_lens(lens);
     }
 
     // render_state から呼び出す用。prepare という名前が適切か？

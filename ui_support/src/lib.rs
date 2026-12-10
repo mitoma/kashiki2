@@ -1,6 +1,7 @@
 pub mod action;
 pub mod action_recorder;
 pub mod camera;
+mod caret_lens;
 pub mod easing_value;
 pub mod editor_settings;
 pub mod headless;

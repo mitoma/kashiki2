@@ -1,0 +1,9 @@
+world: category
+layout: liner
+direction: horizontal
+focus: 0
+models: 1
+  [0] TextEdit
+    direction: horizontal
+    text: "吾輩は猫である。名前はまだ無い。\nどこで生れたかとんと見当がつかぬ。\n何でも薄暗いじめじめした所で泣いていた事だけは記憶している。"
+modal_models: 0

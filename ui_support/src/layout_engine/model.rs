@@ -61,6 +61,9 @@ pub struct ImeCursorArea {
     pub corners: [Vec3; 4],
     /// 投影後に加える物理ピクセル単位のずれ（右・下が正）
     pub screen_offset: Vec2,
+    /// アニメーション途中の、いま描画されているキャレットの中心（ワールド座標）。
+    /// corners と違い目標値ではなく、IME 用のずらしも含まない
+    pub caret: Vec3,
 }
 
 impl ImeCursorArea {
@@ -68,6 +71,7 @@ impl ImeCursorArea {
         Self {
             corners,
             screen_offset: Vec2::ZERO,
+            caret: corners.into_iter().sum::<Vec3>() / 4.0,
         }
     }
 }

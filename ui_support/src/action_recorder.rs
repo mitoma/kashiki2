@@ -21,6 +21,8 @@ pub const RECORDER_NAMESPACE: &str = "action_recorder";
 pub const WAIT_COMMAND: &str = "wait";
 /// 再生時にスナップショットを要求する特殊コマンド
 pub const SNAPSHOT_COMMAND: &str = "snapshot";
+/// ヘッドレス実行時にマウスポインタの位置（ウィンドウ左上原点の物理ピクセル）を指定する特殊コマンド
+pub const POINTER_COMMAND: &str = "pointer";
 
 pub fn wait_action(millis: u32) -> Action {
     Action::Command(
@@ -45,6 +47,18 @@ pub fn as_snapshot_name(action: &Action) -> Option<&str> {
             if namespace.as_str() == RECORDER_NAMESPACE && name.as_str() == SNAPSHOT_COMMAND =>
         {
             Some(snapshot_name.as_str())
+        }
+        _ => None,
+    }
+}
+
+/// ポインタ位置指定の Action であれば、その位置を返す
+pub fn as_pointer_position(action: &Action) -> Option<(f32, f32)> {
+    match action {
+        Action::Command(namespace, name, ActionArgument::Point(point))
+            if namespace.as_str() == RECORDER_NAMESPACE && name.as_str() == POINTER_COMMAND =>
+        {
+            Some(*point)
         }
         _ => None,
     }

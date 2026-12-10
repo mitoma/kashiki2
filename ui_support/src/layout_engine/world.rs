@@ -51,8 +51,7 @@ pub trait World {
     }
     /// フォーカス中のキャレットの中心位置を返す。
     fn cursor_position(&self) -> Option<Vec3> {
-        self.ime_cursor_area()
-            .map(|area| area.corners.into_iter().sum::<Vec3>() / 4.0)
+        self.ime_cursor_area().map(|area| area.caret)
     }
     /// キャレット領域を物理ピクセルに投影する。入力先がなければ従来の配置を使う。
     fn ime_request(&self, window_size: WindowSize) -> ImeRequestData {

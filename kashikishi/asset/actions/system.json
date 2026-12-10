@@ -61,6 +61,11 @@
     },
     {
         "namespace": "system",
+        "name": "change-caret-lens-ui",
+        "description": "キャレットやマウス周辺を拡大するルーペの変更"
+    },
+    {
+        "namespace": "system",
         "name": "exit",
         "description": "炊紙を終了する"
     }

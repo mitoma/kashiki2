@@ -21,8 +21,9 @@ use image::{DynamicImage, ImageBuffer, Rgba};
 use log::{error, info, warn};
 
 use crate::{
-    InputResult, RenderData, SimpleStateCallback, easing_value::EasingPointN,
-    layout_engine::ImeCursorAnchor, metrics_counter::record_start_of_phase,
+    InputResult, RenderData, SimpleStateCallback, caret_lens::CaretLens,
+    easing_value::EasingPointN, layout_engine::ImeCursorAnchor,
+    metrics_counter::record_start_of_phase,
 };
 
 use stroke_parser::Action;
@@ -506,6 +507,9 @@ pub(crate) struct RenderState {
 
     simple_state_callback: Box<dyn SimpleStateCallback>,
     ime_cursor_anchor: ImeCursorAnchor,
+    caret_lens: CaretLens,
+    /// ウィンドウ上のマウスポインタの位置（物理ピクセル）。ウィンドウ外なら None
+    pointer_position: Option<glam::Vec2>,
 
     background_color: EasingPointN<4>,
     background_image: Option<DynamicImage>,
@@ -685,6 +689,8 @@ impl RenderState {
             svg_vertex_buffer,
             simple_state_callback,
             ime_cursor_anchor: ImeCursorAnchor::default(),
+            caret_lens: CaretLens::default(),
+            pointer_position: None,
 
             background_color,
             background_image: background_image.clone(),
@@ -962,10 +968,24 @@ impl RenderState {
     }
 
     pub(crate) fn input(&mut self, event: &WindowEvent) -> InputResult {
+        match event {
+            WindowEvent::PointerMoved { position, .. } => {
+                self.set_pointer_position(Some(glam::Vec2::new(
+                    position.x as f32,
+                    position.y as f32,
+                )));
+            }
+            WindowEvent::PointerLeft { .. } => self.set_pointer_position(None),
+            _ => {}
+        }
         if let (WindowEvent::Ime(ime), Some(world)) = (event, self.simple_state_callback.world()) {
             self.ime_cursor_anchor.observe_ime_event(ime, world);
         }
         self.simple_state_callback.input(&self.context, event)
+    }
+
+    pub(crate) fn set_pointer_position(&mut self, position: Option<glam::Vec2>) {
+        self.pointer_position = position;
     }
 
     pub(crate) fn action(&mut self, action: Action) -> InputResult {
@@ -1054,6 +1074,7 @@ impl RenderState {
 
         // run all stage
         record_start_of_phase("render 2: update buffer");
+        self.update_caret_lens();
         self.rasterizer_pipeline.update_buffer(self.context.queue());
         record_start_of_phase("render 3: callback render");
         let RenderData {
@@ -1109,6 +1130,25 @@ impl RenderState {
 
     pub(crate) fn shutdown(&mut self) {
         self.simple_state_callback.shutdown(&self.context);
+    }
+
+    fn update_caret_lens(&mut self) {
+        let mode = self.context.editor_settings().caret_lens;
+        let (area, view_projection) = match self.simple_state_callback.world() {
+            Some(world) => (
+                world.ime_cursor_area(),
+                world.camera().build_view_projection_matrix(),
+            ),
+            None => (None, glam::Mat4::IDENTITY),
+        };
+        let lens = self.caret_lens.update(
+            mode,
+            area,
+            self.pointer_position,
+            view_projection,
+            self.context.window_size(),
+        );
+        self.rasterizer_pipeline.set_screen_lens(lens);
     }
 
     /// 直前の `async_render` のパスごとの GPU 時間。計測できないときは None

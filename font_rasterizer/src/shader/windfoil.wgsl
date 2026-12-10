@@ -107,10 +107,143 @@ struct Uniforms {
     u_width: u32,
     u_antialiasing: u32,
     u_height: u32,
+    // レンズ効果。座標はウィンドウ左上原点の物理ピクセルで、u_lens_viewport がその基準のウィンドウサイズ
+    u_lens_center: vec2<f32>,
+    u_lens_viewport: vec2<f32>,
+    // 0 以下ならレンズなし
+    u_lens_radius: f32,
+    u_lens_magnification: f32,
+    // 帯の法線（単位ベクトル）。ゼロなら円のレンズ
+    u_lens_band_normal: vec2<f32>,
+    // 帯の長さの半分
+    u_lens_band_half_length: f32,
 };
 
 @group(0) @binding(0)
 var<uniform> u_buffer: Uniforms;
+
+// ---- レンズ効果 ----
+// 画面上の点 p に、中心へ lens_scale 倍だけ寄せた点のアウトラインを映す。
+// アウトラインをレンズ越しの位置で評価し直すので、拡大してもテクスチャのようにぼやけない。
+// 円のレンズは中心からの距離、帯のレンズは角の丸い長方形 (超楕円) の等高線で拡大率が決まる。
+// どちらの距離も中心からのずれに比例して伸びるので、中心に向かって一様に縮めても逆写像を 1 次元で解ける。
+
+fn lens_enabled() -> bool {
+    return u_buffer.u_lens_radius > 0.0 && u_buffer.u_lens_magnification > 1.0;
+}
+
+fn lens_is_band() -> bool {
+    return any(u_buffer.u_lens_band_normal != vec2<f32>(0.0));
+}
+
+// レンズ内の位置 t (中心 0〜縁 1) で、中心からのずれを縮める倍率。
+// t * lens_scale(t) は単調増加で、縁では値も傾きも 1 になるので境界に段差が出ない。
+fn lens_scale(t: f32) -> f32 {
+    let smooth_t = t * t * (3.0 - 2.0 * t);
+    return mix(1.0 / u_buffer.u_lens_magnification, 1.0, smooth_t);
+}
+
+fn ndc_to_lens_pixel(ndc: vec2<f32>) -> vec2<f32> {
+    return (ndc * vec2<f32>(0.5, -0.5) + 0.5) * u_buffer.u_lens_viewport;
+}
+
+fn lens_pixel_to_ndc(pixel: vec2<f32>) -> vec2<f32> {
+    return (pixel / u_buffer.u_lens_viewport - 0.5) * vec2<f32>(2.0, -2.0);
+}
+
+/// レンズの中心からのずれ (ピクセル) を、拡大率を決める距離にする。縁で u_lens_radius になる。
+fn lens_distance(offset: vec2<f32>) -> f32 {
+    if lens_is_band() {
+        let normal = u_buffer.u_lens_band_normal;
+        let along = abs(dot(offset, vec2<f32>(normal.y, -normal.x)))
+            * (u_buffer.u_lens_radius / u_buffer.u_lens_band_half_length);
+        let across = abs(dot(offset, normal));
+        // 4 乗の超楕円で、帯の中ほどは平らに、端は丸くする
+        let scale = max(along, across);
+        if scale <= 0.0 { return 0.0; }
+        let a = along / scale;
+        let b = across / scale;
+        return scale * sqrt(sqrt(a * a * a * a + b * b * b * b));
+    }
+    return length(offset);
+}
+
+fn inside_lens(ndc: vec2<f32>) -> bool {
+    return lens_enabled() && lens_distance(ndc_to_lens_pixel(ndc) - u_buffer.u_lens_center) < u_buffer.u_lens_radius;
+}
+
+/// 画面上の点 (NDC) に映る、レンズを通す前の点 (NDC)。
+fn lens_source(ndc: vec2<f32>) -> vec2<f32> {
+    if !inside_lens(ndc) { return ndc; }
+    let offset = ndc_to_lens_pixel(ndc) - u_buffer.u_lens_center;
+    let t = lens_distance(offset) / u_buffer.u_lens_radius;
+    return lens_pixel_to_ndc(u_buffer.u_lens_center + offset * lens_scale(t));
+}
+
+/// lens_source の逆写像。レンズを通す前の点 (NDC) が画面上で映る位置を返す。
+/// 距離 r に対して u * lens_scale(u / R) = r を満たす u を二分法で求め、ずれを u / r 倍する。
+fn lens_destination(ndc: vec2<f32>) -> vec2<f32> {
+    if !inside_lens(ndc) { return ndc; }
+    let offset = ndc_to_lens_pixel(ndc) - u_buffer.u_lens_center;
+    let distance_source = lens_distance(offset);
+    if distance_source <= 0.0 { return ndc; }
+    let radius = u_buffer.u_lens_radius;
+    // lens_scale は 1/m〜1 なので解は r〜min(r*m, R) にある
+    var low = distance_source;
+    var high = min(distance_source * u_buffer.u_lens_magnification, radius);
+    for (var step = 0u; step < 16u; step += 1u) {
+        let middle = (low + high) * 0.5;
+        if middle * lens_scale(middle / radius) < distance_source {
+            low = middle;
+        } else {
+            high = middle;
+        }
+    }
+    let distance_destination = (low + high) * 0.5;
+    return lens_pixel_to_ndc(u_buffer.u_lens_center + offset * (distance_destination / distance_source));
+}
+
+/// 画面上の 1 ピクセルの x, y 方向の幅が、レンズを通す前の NDC でどう見えるか。
+struct LensPixelSteps {
+    x: vec2<f32>,
+    y: vec2<f32>,
+};
+
+fn lens_pixel_steps(ndc: vec2<f32>, half_pixel: vec2<f32>) -> LensPixelSteps {
+    let dx = vec2<f32>(half_pixel.x, 0.0);
+    let dy = vec2<f32>(0.0, half_pixel.y);
+    return LensPixelSteps(lens_source(ndc + dx) - lens_source(ndc - dx), lens_source(ndc + dy) - lens_source(ndc - dy));
+}
+
+/// NDC の矩形が画面上で覆いうる範囲。レンズ内の点は中心から最大で拡大率倍まで外へ動き、
+/// レンズの外へは出ないので、拡大率倍した矩形とレンズの外接矩形の共通部分を足せば覆える。
+fn lens_expanded_bounds(bounds: ProjectedBounds) -> ProjectedBounds {
+    if !lens_enabled() { return bounds; }
+    // NDC は y が上向きなので、ピクセル座標にすると上下が入れ替わる
+    let pixel_a = ndc_to_lens_pixel(bounds.lower);
+    let pixel_b = ndc_to_lens_pixel(bounds.upper);
+    let pixel_lower = min(pixel_a, pixel_b);
+    let pixel_upper = max(pixel_a, pixel_b);
+    let center = u_buffer.u_lens_center;
+    let radius = u_buffer.u_lens_radius;
+    var lens_half_size = vec2<f32>(radius);
+    if lens_is_band() {
+        // 帯は向きに沿った長方形に収まる
+        let normal = abs(u_buffer.u_lens_band_normal);
+        lens_half_size = normal.yx * u_buffer.u_lens_band_half_length + normal * radius;
+        let nearest = clamp(center, pixel_lower, pixel_upper);
+        if any(abs(nearest - center) >= lens_half_size) { return bounds; }
+    } else {
+        let nearest = clamp(center, pixel_lower, pixel_upper);
+        if distance(nearest, center) >= radius { return bounds; }
+    }
+    let magnification = u_buffer.u_lens_magnification;
+    let scaled_lower = max(center + (pixel_lower - center) * magnification, center - lens_half_size);
+    let scaled_upper = min(center + (pixel_upper - center) * magnification, center + lens_half_size);
+    let ndc_a = lens_pixel_to_ndc(min(pixel_lower, scaled_lower));
+    let ndc_b = lens_pixel_to_ndc(max(pixel_upper, scaled_upper));
+    return ProjectedBounds(min(ndc_a, ndc_b), max(ndc_a, ndc_b));
+}
 
 struct InstancesInput {
     @location(5) model_matrix_0: vec4<f32>,
@@ -384,7 +517,13 @@ fn vs_windfoil(@builtin(vertex_index) vertex: u32, instances: InstancesInput, @l
         let local = warp_mesh_local(vertex - QUAD_VERTICES, matrix, motion, amount);
         output.warped = 1u;
         output.local = local;
-        output.position = deformed_clip(local, matrix, motion, amount);
+        let clip = deformed_clip(local, matrix, motion, amount);
+        // 格子の頂点をレンズで拡大された位置へ動かす。局所座標は透視補正つきで補間されるので w は変えない
+        if clip.w > 0.0 {
+            output.position = vec4<f32>(lens_destination(clip.xy / clip.w) * clip.w, clip.zw);
+        } else {
+            output.position = clip;
+        }
         return output;
     }
     if warped { return output; }
@@ -409,8 +548,10 @@ fn vs_windfoil(@builtin(vertex_index) vertex: u32, instances: InstancesInput, @l
         let last = origin + horizontal * corners[(index + 1u) % 4u].x + vertical * corners[(index + 1u) % 4u].y;
         projected = clipped_edge_bounds(first, last, projected);
     }
-    let lower = max(projected.lower - padding, vec2<f32>(-1.0) - padding);
-    let upper = min(projected.upper + padding, vec2<f32>(1.0) + padding);
+    if any(projected.upper < projected.lower) { return output; }
+    let expanded = lens_expanded_bounds(ProjectedBounds(projected.lower - padding, projected.upper + padding));
+    let lower = max(expanded.lower, vec2<f32>(-1.0) - padding);
+    let upper = min(expanded.upper, vec2<f32>(1.0) + padding);
     if any(upper < lower) { return output; }
     output.position = vec4<f32>(mix(lower, upper, corner), 0.0, 1.0);
     return output;
@@ -460,7 +601,8 @@ fn newton_step(position: vec2<f32>, target_ndc: vec2<f32>, matrix: mat4x4<f32>, 
 /// ピクセルを変形前の局所座標へ戻して被覆率を求める。
 /// メッシュで補間した局所座標は折れ線近似の誤差しか含まないので、少ない Newton 法の反復で収束する。
 /// 逆写像が求まらないピクセルは対応が曖昧なため塗らない。
-fn warped_winding(input: WindfoilOutput, target_ndc: vec2<f32>) -> f32 {
+/// pixel_ndc はピクセル中心の NDC、target_ndc はそれをレンズ越しに見た位置。
+fn warped_winding(input: WindfoilOutput, pixel_ndc: vec2<f32>, target_ndc: vec2<f32>) -> f32 {
     let matrix = mat4x4<f32>(input.matrix_0, input.matrix_1, input.matrix_2, input.matrix_3);
     let bounds = path_header.bounds;
     let size = max(bounds.zw - bounds.xy, vec2<f32>(1e-6));
@@ -480,7 +622,11 @@ fn warped_winding(input: WindfoilOutput, target_ndc: vec2<f32>) -> f32 {
     }
     // 1 ピクセル分の NDC 移動量を局所座標へ写し、fwidth と同じ形でフットプリントにする。
     let inverse = inverse_2x2(mat2x2<f32>(sample.jacobian_x, sample.jacobian_y), jacobian_det);
-    let footprint = abs(inverse[0]) * (2.0 / dimensions.x) + abs(inverse[1]) * (2.0 / dimensions.y);
+    var footprint = abs(inverse[0]) * (2.0 / dimensions.x) + abs(inverse[1]) * (2.0 / dimensions.y);
+    if inside_lens(pixel_ndc) {
+        let steps = lens_pixel_steps(pixel_ndc, 1.0 / dimensions);
+        footprint = abs(inverse * steps.x) + abs(inverse * steps.y);
+    }
     return winding_integral(position, max(footprint, vec2<f32>(1e-9)));
 }
 
@@ -595,12 +741,17 @@ fn homography_local(input: WindfoilOutput, normalized: vec2<f32>) -> vec3<f32> {
 /// 四隅のどれかが地平線を越える場合は外接矩形が有限にならないため、中心での微分で近似する。
 fn homography_footprint(input: WindfoilOutput, normalized: vec2<f32>, local: vec2<f32>, denominator: f32) -> vec4<f32> {
     let half_pixel = 1.0 / vec2<f32>(f32(u_buffer.u_width), f32(u_buffer.u_height));
+    let lensed = inside_lens(normalized);
     var lower = vec2<f32>(1e30);
     var upper = vec2<f32>(-1e30);
     var bounded = true;
     for (var corner = 0u; corner < 4u; corner += 1u) {
         let offset = vec2<f32>(f32(corner & 1u), f32(corner >> 1u)) * 2.0 - 1.0;
-        let projected = homography_local(input, normalized + offset * half_pixel);
+        var corner_ndc = normalized + offset * half_pixel;
+        if lensed {
+            corner_ndc = lens_source(corner_ndc);
+        }
+        let projected = homography_local(input, corner_ndc);
         bounded = bounded && projected.z * denominator > 0.0;
         let point = projected.xy / select(1.0, projected.z, projected.z != 0.0);
         lower = min(lower, point);
@@ -611,15 +762,21 @@ fn homography_footprint(input: WindfoilOutput, normalized: vec2<f32>, local: vec
     }
     let local_dx = (vec2<f32>(input.inverse_0.x, input.inverse_1.x) - local * input.inverse_2.x) / denominator;
     let local_dy = (vec2<f32>(input.inverse_0.y, input.inverse_1.y) - local * input.inverse_2.y) / denominator;
+    if lensed {
+        let steps = lens_pixel_steps(normalized, half_pixel);
+        let footprint = abs(local_dx * steps.x.x + local_dy * steps.x.y) + abs(local_dx * steps.y.x + local_dy * steps.y.y);
+        return vec4<f32>(local, max(footprint, vec2<f32>(1e-9)));
+    }
     return vec4<f32>(local, max((abs(local_dx) + abs(local_dy)) * 2.0 * half_pixel, vec2<f32>(1e-9)));
 }
 
 fn windfoil_color(input: WindfoilOutput, even_odd: bool) -> vec4<f32> {
     let dimensions = vec2<f32>(f32(u_buffer.u_width), f32(u_buffer.u_height));
-    let normalized = input.position.xy / dimensions * vec2<f32>(2.0, -2.0) + vec2<f32>(-1.0, 1.0);
+    let pixel_ndc = input.position.xy / dimensions * vec2<f32>(2.0, -2.0) + vec2<f32>(-1.0, 1.0);
+    let normalized = lens_source(pixel_ndc);
     var winding = 0.0;
     if input.warped != 0u {
-        winding = warped_winding(input, normalized);
+        winding = warped_winding(input, pixel_ndc, normalized);
     } else {
         let local_homogeneous = homography_local(input, normalized);
         let denominator = select(1.0, local_homogeneous.z, local_homogeneous.z != 0.0);
@@ -627,7 +784,7 @@ fn windfoil_color(input: WindfoilOutput, even_odd: bool) -> vec4<f32> {
         if u_buffer.u_antialiasing == 0u {
             winding = winding_sample(local);
         } else {
-            let footprint = homography_footprint(input, normalized, local, denominator);
+            let footprint = homography_footprint(input, pixel_ndc, local, denominator);
             winding = winding_integral(footprint.xy, footprint.zw);
         }
     }

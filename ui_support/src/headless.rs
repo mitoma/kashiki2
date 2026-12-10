@@ -11,7 +11,7 @@ use web_time::{Duration, Instant};
 
 use crate::{
     Flags, InputResult, RenderTargetResponse, SimpleStateSupport,
-    action_recorder::as_snapshot_name,
+    action_recorder::{as_pointer_position, as_snapshot_name},
     handle_action_result,
     render_state::{RenderState, RenderTargetRequest},
 };
@@ -194,6 +194,10 @@ where
 fn process_action(state: &mut RenderState, action: Action, requests: &mut FrameRequests) {
     if let Some(name) = as_snapshot_name(&action) {
         requests.snapshots.push(name.to_string());
+        return;
+    }
+    if let Some((x, y)) = as_pointer_position(&action) {
+        state.set_pointer_position(Some(glam::Vec2::new(x, y)));
         return;
     }
     // 終了要求の後に流れてきた action は処理しない

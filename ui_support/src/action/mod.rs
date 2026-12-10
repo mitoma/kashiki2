@@ -50,6 +50,8 @@ impl ActionProcessorStore {
         self.add_processor(Box::new(SystemChangeBackgroundImage));
         self.add_processor(Box::new(SystemSelectShaderArtUi));
         self.add_processor(Box::new(SystemChangeShaderArt));
+        self.add_processor(Box::new(SystemChangeCaretLensUi));
+        self.add_processor(Box::new(SystemChangeCaretLens));
     }
 
     pub fn add_default_edit_processors(&mut self) {
