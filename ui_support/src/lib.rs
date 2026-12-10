@@ -733,6 +733,10 @@ pub trait SimpleStateCallback {
     fn world(&self) -> Option<&dyn layout_engine::World> {
         None
     }
+    /// ポインタ移動を通知する World を返す。
+    fn world_mut(&mut self) -> Option<&mut dyn layout_engine::World> {
+        None
+    }
     fn render(&'_ mut self) -> RenderData<'_>;
     fn initial_editor_settings(&self) -> EditorSettings {
         EditorSettings::default()

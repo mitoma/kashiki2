@@ -677,6 +677,26 @@ impl CharStates {
             .min_by(|(_, a), (_, b)| a.total_cmp(b))
     }
 
+    pub(crate) fn row_at_position(
+        &self,
+        position: Vec3,
+        direction: Direction,
+        row_interval: f32,
+    ) -> Option<usize> {
+        self.chars
+            .iter()
+            .filter_map(|(character, state)| {
+                let current = Vec3::from_array(state.position.current());
+                let distance = match direction {
+                    Direction::Horizontal => (current.y - position.y).abs(),
+                    Direction::Vertical => (current.x - position.x).abs(),
+                };
+                (distance <= row_interval / 2.0).then_some((character.position.row, distance))
+            })
+            .min_by(|(_, a), (_, b)| a.total_cmp(b))
+            .map(|(row, _)| row)
+    }
+
     #[cfg(test)]
     pub(crate) fn add_test_char(
         &mut self,

@@ -116,6 +116,7 @@ pub trait World {
 
     // ウィンドウ内の物理ピクセル座標に最も近い文字へキャレットを移動する。
     fn move_to_position(&mut self, position: Vec2, window_size: WindowSize, mark: bool);
+    fn pointer_hover(&mut self, _position: Vec2, _window_size: WindowSize) {}
 }
 
 pub(super) fn ime_request_for_area(

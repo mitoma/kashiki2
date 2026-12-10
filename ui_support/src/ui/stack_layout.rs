@@ -350,6 +350,14 @@ impl Model for StackLayout {
             .min_by(|a, b| a.distance_squared.total_cmp(&b.distance_squared))
     }
 
+    fn pointer_hover(&mut self, query: &ClickQuery) -> bool {
+        let mut changed = false;
+        for model in &mut self.models {
+            changed |= model.pointer_hover(query);
+        }
+        changed
+    }
+
     fn model_operation(
         &mut self,
         op: &crate::layout_engine::ModelOperation,

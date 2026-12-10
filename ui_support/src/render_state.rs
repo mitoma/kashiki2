@@ -986,6 +986,11 @@ impl RenderState {
 
     pub(crate) fn set_pointer_position(&mut self, position: Option<glam::Vec2>) {
         self.pointer_position = position;
+        if let Some(position) = position
+            && let Some(world) = self.simple_state_callback.world_mut()
+        {
+            world.pointer_hover(position, self.context.window_size());
+        }
     }
 
     pub(crate) fn action(&mut self, action: Action) -> InputResult {

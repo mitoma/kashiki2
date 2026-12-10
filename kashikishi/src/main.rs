@@ -485,6 +485,10 @@ impl SimpleStateCallback for KashikishiCallback {
         Some(self.world.get())
     }
 
+    fn world_mut(&mut self) -> Option<&mut dyn World> {
+        Some(self.world.get_mut())
+    }
+
     fn action(&mut self, context: &UiContext, action: Action) -> InputResult {
         if let Action::Command(namespace, name, _) = &action
             && namespace.as_str() == "world"

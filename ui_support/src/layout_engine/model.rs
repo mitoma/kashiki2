@@ -23,7 +23,7 @@ pub struct ClickQuery {
 }
 
 impl ClickQuery {
-    pub(super) fn new(position: Vec2, window_size: WindowSize, view_projection: Mat4) -> Self {
+    pub(crate) fn new(position: Vec2, window_size: WindowSize, view_projection: Mat4) -> Self {
         Self {
             position,
             viewport: Vec2::new(window_size.width as f32, window_size.height as f32),
@@ -44,6 +44,23 @@ impl ClickQuery {
         let screen_position =
             Vec2::new(1.0 + clip.x / clip.w, 1.0 - clip.y / clip.w) * self.viewport / 2.0;
         Some(screen_position.distance_squared(self.position))
+    }
+
+    pub(crate) fn model_position(&self, attributes: &ModelAttributes) -> Option<Vec3> {
+        let ndc = self.position * 2.0 / self.viewport;
+        let inverse = self.view_projection.inverse();
+        let near = inverse.project_point3(Vec3::new(ndc.x - 1.0, 1.0 - ndc.y, 0.0));
+        let far = inverse.project_point3(Vec3::new(ndc.x - 1.0, 1.0 - ndc.y, 1.0));
+        let ray = far - near;
+        let normal = attributes.rotation * Vec3::Z;
+        let origin = attributes.position - attributes.center.extend(0.0);
+        let distance = normal.dot(ray);
+        if !distance.is_finite() || distance.abs() < f32::EPSILON {
+            return None;
+        }
+        let point = near + ray * (normal.dot(origin - near) / distance);
+        self.distance_squared(point)?;
+        Some(attributes.rotation.inverse() * (point - origin))
     }
 }
 
@@ -293,6 +310,14 @@ pub trait Model {
     fn model_operation(&mut self, op: &ModelOperation) -> ModelOperationResult;
     fn click_target(&mut self, _query: &ClickQuery) -> Option<ClickTarget<'_>> {
         None
+    }
+    /// 項目領域内のポインタが指す論理行を返す。領域外では None。
+    fn pointer_row(&self, _query: &ClickQuery) -> Option<usize> {
+        None
+    }
+    /// ホバーによって選択が変わった場合は true。
+    fn pointer_hover(&mut self, _query: &ClickQuery) -> bool {
+        false
     }
     fn to_string(&self) -> String;
     //fn model_mode(&self) -> ModelMode;

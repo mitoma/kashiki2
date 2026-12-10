@@ -836,6 +836,29 @@ impl World for DefaultWorld {
         self.look_at(self.focus, CameraAdjustment::NoCare);
     }
 
+    fn pointer_hover(&mut self, position: Vec2, window_size: WindowSize) {
+        if !position.is_finite() || window_size.width == 0 || window_size.height == 0 {
+            log::debug!("Ignoring hover at {position:?} for viewport {window_size:?}");
+            return;
+        }
+        let query = ClickQuery::new(
+            position,
+            window_size,
+            self.camera.build_view_projection_matrix(),
+        );
+        if let Some(modal) = self.modal_models.last_mut() {
+            self.world_updated |= modal.model.pointer_hover(&query);
+        } else {
+            let range = self.visible_model_range();
+            let visible = self.visible_model_filter();
+            for (model, index) in self.models[range.clone()].iter_mut().zip(range) {
+                if visible(&index) {
+                    self.world_updated |= model.pointer_hover(&query);
+                }
+            }
+        }
+    }
+
     fn move_to_position(&mut self, position: Vec2, window_size: WindowSize, mark: bool) {
         if !position.is_finite() || window_size.width == 0 || window_size.height == 0 {
             log::debug!("Ignoring click at {position:?} for viewport {window_size:?}");

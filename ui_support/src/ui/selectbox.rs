@@ -41,6 +41,7 @@ pub struct SelectBox {
     show_action_name: bool,
     cancellable: bool,
     max_line: usize,
+    visible_start: usize,
 }
 
 impl SelectBox {
@@ -120,6 +121,7 @@ impl SelectBox {
             show_action_name,
             cancellable,
             max_line: 10,
+            visible_start: 0,
         };
         result.update_select_items_text_edit();
         result.update_current_selection();
@@ -218,8 +220,10 @@ impl SelectBox {
                 self.current_selection - (self.max_line / 2)
             };
             let end = (start + self.max_line).min(next_text_line_count);
+            self.visible_start = start;
             next_text[start..end].to_vec()
         } else {
+            self.visible_start = 0;
             next_text
         };
 
@@ -265,20 +269,14 @@ impl SelectBox {
             .editor_operation(&EditorOperation::BufferHead);
     }
 
-    // 現在の選択肢数と max_line の関係を考慮してオフセットを計算する
     fn selection_offset(&self) -> usize {
-        let option_len = self.narrowd_options().len();
-        // max_line が選択肢数より大きい場合は current_selection をそのまま返す
-        if option_len <= self.max_line {
-            return self.current_selection;
-        }
-        if self.current_selection <= self.max_line / 2 {
-            return self.current_selection;
-        }
-        if self.current_selection + self.max_line / 2 >= option_len {
-            return self.current_selection - (option_len - self.max_line);
-        }
-        self.max_line / 2
+        self.current_selection - self.visible_start
+    }
+
+    fn hovered_selection(&self, query: &ClickQuery) -> Option<usize> {
+        let row = self.layout.models()[SELECT_ITEMS_TEXT_INDEX].pointer_row(query)?;
+        let selection = self.visible_start + row;
+        (row < self.max_line && selection < self.narrowd_options().len()).then_some(selection)
     }
 
     fn update_current_selection(&mut self) {
@@ -435,7 +433,30 @@ impl Model for SelectBox {
     }
 
     fn click_target(&mut self, query: &ClickQuery) -> Option<ClickTarget<'_>> {
-        self.layout.click_target(query)
+        if let Some(selection) = self.hovered_selection(query) {
+            let target = self.select_items_text_edit_mut().click_target(query)?;
+            let distance_squared = target.distance_squared;
+            let mut character = target.character;
+            character.position.row = selection - self.visible_start;
+            Some(ClickTarget {
+                distance_squared,
+                character,
+                model: self,
+            })
+        } else {
+            self.search_text_edit_mut().click_target(query)
+        }
+    }
+
+    fn pointer_hover(&mut self, query: &ClickQuery) -> bool {
+        if let Some(selection) = self.hovered_selection(query)
+            && self.current_selection != selection
+        {
+            self.current_selection = selection;
+            self.update_current_selection();
+            return true;
+        }
+        false
     }
 
     fn model_operation(
@@ -443,6 +464,14 @@ impl Model for SelectBox {
         op: &crate::layout_engine::ModelOperation,
     ) -> crate::layout_engine::ModelOperationResult {
         match op {
+            crate::layout_engine::ModelOperation::MoveToClick(character) => {
+                let selection = self.visible_start + character.position.row;
+                if selection < self.narrowd_options().len() {
+                    self.current_selection = selection;
+                    self.editor_operation(&EditorOperation::InsertEnter);
+                }
+                crate::layout_engine::ModelOperationResult::RequireReLayout
+            }
             crate::layout_engine::ModelOperation::MovePhysicalPrevious(_) => {
                 self.previous_operation();
                 self.update_current_selection();
@@ -521,5 +550,158 @@ impl Model for SelectBox {
             }),
             camera,
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use font_rasterizer::{context::WindowSize, glyph_vertex_buffer::Direction};
+    use glam::{Mat4, Vec2};
+    use std::sync::mpsc::{self, Receiver};
+
+    fn select_box(option_count: usize) -> (SelectBox, Receiver<Action>) {
+        let (sender, receiver) = mpsc::channel();
+        let mut layout = StackLayout::new(Direction::Horizontal);
+        layout.add_model(Box::new(TextEdit::default()));
+        layout.add_model(Box::new(TextEdit::default()));
+        layout.add_model(Box::new(TextEdit::with_test_chars_and_bound(
+            Vec3::new(0.0, 0.0, -1.0),
+            &[
+                ('a', Vec3::new(-3.0, 1.0, -1.0)),
+                ('\n', Vec3::ZERO),
+                ('b', Vec3::new(2.0, 0.0, -1.0)),
+                ('\n', Vec3::ZERO),
+                ('c', Vec3::new(-3.0, -1.0, -1.0)),
+            ],
+            [8.0, 4.0],
+        )));
+        (
+            SelectBox {
+                current_selection: 0,
+                options: (0..option_count)
+                    .map(|index| {
+                        SelectOption::new(
+                            format!("option {index}"),
+                            Action::new_command("test", &format!("option-{index}")),
+                        )
+                    })
+                    .collect(),
+                layout,
+                action_queue_sender: sender,
+                char_width_calcurator: Arc::new(CharWidthCalculator::new(Arc::new(vec![]))),
+                show_action_name: false,
+                cancellable: true,
+                max_line: 10,
+                visible_start: 0,
+            },
+            receiver,
+        )
+    }
+
+    fn query(x: f32, y: f32) -> ClickQuery {
+        ClickQuery::new(
+            Vec2::new((x + 10.0) * 50.0, (10.0 - y) * 50.0),
+            WindowSize::new(1000, 1000),
+            Mat4::from_scale(Vec3::new(0.1, 0.1, -0.1)),
+        )
+    }
+
+    #[test]
+    fn hover_selects_row_without_executing_or_scrolling() {
+        let (mut model, receiver) = select_box(20);
+        model.visible_start = 5;
+        model.current_selection = 5;
+        assert!(model.pointer_hover(&query(3.0, -1.0)));
+        assert_eq!(model.current_selection, 7);
+        assert_eq!(model.visible_start, 5);
+        assert_eq!(model.selection_offset(), 2);
+        assert!(!model.pointer_hover(&query(3.0, -1.0)));
+        assert!(!model.pointer_hover(&query(5.0, 0.0)));
+        assert!(!model.pointer_hover(&query(0.0, 4.0)));
+        assert_eq!(model.current_selection, 7);
+        assert!(receiver.try_recv().is_err());
+        model.editor_operation(&EditorOperation::Next);
+        assert_eq!(model.current_selection, 8);
+        assert_eq!(model.visible_start, 3);
+    }
+
+    #[test]
+    fn click_executes_pointed_row_without_prior_hover() {
+        let (mut model, receiver) = select_box(3);
+        let target = model.click_target(&query(-3.0, 0.0)).unwrap();
+        target
+            .model
+            .model_operation(&crate::layout_engine::ModelOperation::MoveToClick(
+                target.character,
+            ));
+        assert_eq!(model.current_selection, 1);
+        assert_eq!(
+            receiver.try_iter().collect::<Vec<_>>(),
+            vec![
+                Action::new_command("world", "remove-current"),
+                Action::new_command("test", "option-1"),
+            ]
+        );
+    }
+
+    #[test]
+    fn hover_and_click_use_filtered_options_and_ignore_empty_results() {
+        let (mut model, receiver) = select_box(20);
+        model
+            .search_text_edit_mut()
+            .editor_operation(&EditorOperation::InsertString("option 1".into()));
+        model.visible_start = 2;
+        model.current_selection = 2;
+        assert!(model.pointer_hover(&query(0.0, -1.0)));
+        assert_eq!(model.current_selection, 4);
+        let target = model.click_target(&query(0.0, -1.0)).unwrap();
+        target
+            .model
+            .model_operation(&crate::layout_engine::ModelOperation::MoveToClick(
+                target.character,
+            ));
+        assert_eq!(
+            receiver.try_iter().collect::<Vec<_>>(),
+            vec![
+                Action::new_command("world", "remove-current"),
+                Action::new_command("test", "option-13"),
+            ]
+        );
+        model
+            .search_text_edit_mut()
+            .editor_operation(&EditorOperation::InsertString("missing".into()));
+        assert!(!model.pointer_hover(&query(0.0, 0.0)));
+        assert!(model.click_target(&query(0.0, 0.0)).is_none());
+        assert!(receiver.try_recv().is_err());
+    }
+
+    #[test]
+    fn world_routes_hover_only_to_top_modal() {
+        use crate::layout_engine::{DefaultWorld, World};
+
+        let size = WindowSize::new(1000, 1000);
+        let mut world = DefaultWorld::new(size);
+        let (background, background_receiver) = select_box(3);
+        let (lower_modal, lower_receiver) = select_box(3);
+        let (top_modal, top_receiver) = select_box(3);
+        world.add(Box::new(background));
+        world.add_modal(Box::new(lower_modal));
+        world.add_modal(Box::new(top_modal));
+        let point = world
+            .camera()
+            .build_view_projection_matrix()
+            .project_point3(Vec3::new(0.0, 0.0, -1.0));
+        world.pointer_hover(Vec2::new(1.0 + point.x, 1.0 - point.y) * 500.0, size);
+        world.editor_operation(&EditorOperation::InsertEnter);
+        assert_eq!(
+            top_receiver.try_iter().collect::<Vec<_>>(),
+            vec![
+                Action::new_command("world", "remove-current"),
+                Action::new_command("test", "option-1"),
+            ]
+        );
+        assert!(lower_receiver.try_recv().is_err());
+        assert!(background_receiver.try_recv().is_err());
     }
 }

@@ -166,6 +166,10 @@ impl Model for FileChooser {
         self.select_box.click_target(query)
     }
 
+    fn pointer_hover(&mut self, query: &ClickQuery) -> bool {
+        self.select_box.pointer_hover(query)
+    }
+
     fn model_operation(
         &mut self,
         op: &crate::layout_engine::ModelOperation,

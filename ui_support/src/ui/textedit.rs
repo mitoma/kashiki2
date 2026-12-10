@@ -347,6 +347,16 @@ impl Model for TextEdit {
         })
     }
 
+    fn pointer_row(&self, query: &ClickQuery) -> Option<usize> {
+        let position = query.model_position(&self.model_attributes())?;
+        let [width, height] = self.bound.current();
+        if !(0.0..=width).contains(&position.x) || !(-height..=0.0).contains(&position.y) {
+            return None;
+        }
+        self.char_states
+            .row_at_position(position, self.config.direction, self.config.row_interval)
+    }
+
     fn model_operation(&mut self, op: &ModelOperation) -> ModelOperationResult {
         match op {
             ModelOperation::ChangeDirection(direction) => {
@@ -1249,8 +1259,21 @@ impl TextEdit {
 #[cfg(test)]
 impl TextEdit {
     pub(crate) fn with_test_chars(position: Vec3, characters: &[(char, Vec3)]) -> Self {
+        Self::with_test_chars_and_bound(
+            position,
+            characters,
+            TextContext::default().min_bound.into(),
+        )
+    }
+
+    pub(crate) fn with_test_chars_and_bound(
+        position: Vec3,
+        characters: &[(char, Vec3)],
+        bound: [f32; 2],
+    ) -> Self {
         let mut model = Self {
             position: position.into(),
+            bound: bound.into(),
             ..Default::default()
         };
         model.editor_operation(&EditorOperation::InsertString(
@@ -1262,7 +1285,7 @@ impl TextEdit {
             .buffer_chars()
             .into_iter()
             .flatten()
-            .zip(characters)
+            .zip(characters.iter().filter(|(c, _)| *c != '\n'))
         {
             let local = *world_position - attributes.position + attributes.center.extend(0.0);
             model
@@ -1288,6 +1311,45 @@ impl TextEdit {
 #[cfg(test)]
 mod font_change_tests {
     use super::*;
+
+    #[test]
+    fn pointer_rows_follow_vertical_text_and_model_rotation() {
+        use font_rasterizer::context::WindowSize;
+        use glam::{Mat4, Vec2};
+
+        let mut model = TextEdit::with_test_chars_and_bound(
+            Vec3::new(0.0, 0.0, -1.0),
+            &[
+                ('a', Vec3::new(1.0, 1.0, -1.0)),
+                ('\n', Vec3::ZERO),
+                ('b', Vec3::new(0.0, -1.0, -1.0)),
+                ('\n', Vec3::ZERO),
+                ('c', Vec3::new(-1.0, 1.0, -1.0)),
+            ],
+            [4.0, 4.0],
+        );
+        model.config.direction = Direction::Vertical;
+        model.rotation = Quat::from_rotation_z(0.3).to_array().into();
+        let attributes = model.model_attributes();
+        let query = |local: Vec3| {
+            let world =
+                attributes.rotation * local - attributes.center.extend(0.0) + attributes.position;
+            ClickQuery::new(
+                Vec2::new(10.0 + world.x, 10.0 - world.y) * 50.0,
+                WindowSize::new(1000, 1000),
+                Mat4::from_scale(Vec3::new(0.1, 0.1, -0.1)),
+            )
+        };
+        assert_eq!(
+            model.pointer_row(&query(Vec3::new(2.0, -0.5, 0.0))),
+            Some(1)
+        );
+        assert_eq!(
+            model.pointer_row(&query(Vec3::new(1.0, -3.0, 0.0))),
+            Some(2)
+        );
+        assert_eq!(model.pointer_row(&query(Vec3::new(5.0, -2.0, 0.0))), None);
+    }
 
     #[test]
     fn ime_cursor_area_matches_target_rotated_caret_and_vertical_scale() {
