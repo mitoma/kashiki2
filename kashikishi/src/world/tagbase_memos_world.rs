@@ -362,18 +362,64 @@ impl TagbaseMemosWorld {
         }
     }
 
-    fn refresh_all(&mut self, context: &UiContext) {
+    fn filter_tags_ui(&mut self, context: &UiContext, chars: &mut HashSet<char>) {
+        let Some(repository) = self.repository.as_ref() else {
+            self.display_error(context, "タグメモ保管庫を開けません");
+            return;
+        };
+        let mut tags = match repository.filter_tag_candidates() {
+            Ok(tags) => tags,
+            Err(error) => {
+                self.display_error(context, error);
+                return;
+            }
+        };
+        tags.extend(self.state.narrowing_tag.iter().cloned());
+        tags.sort_unstable();
+        tags.dedup();
+        let options = tags
+            .iter()
+            .map(|tag| {
+                let label = if tag.is_empty() {
+                    "\"\"".to_string()
+                } else {
+                    tag.escape_debug().to_string()
+                };
+                (label, self.state.narrowing_tag.contains(tag))
+            })
+            .collect();
+        self.add_modal(
+            context,
+            chars,
+            Box::new(SelectBox::new_multi_select_with_confirmation(
+                context,
+                "絞り込むタグを選択（Space／クリックで切替、Enter で適用）\n未選択で全件表示"
+                    .to_string(),
+                options,
+                move |indices| {
+                    let selected: Vec<&str> =
+                        indices.iter().map(|&index| tags[index].as_str()).collect();
+                    let argument = serde_json::to_string(&selected).expect("serialize tag names");
+                    Action::new_command_with_argument("tagbase-memo", "filter-tags", &argument)
+                },
+            )),
+        );
+    }
+
+    fn filter_tags(&mut self, context: &UiContext, tags: Vec<String>) {
         if let Err(error) = self.save_visible() {
             self.display_error(context, error);
             return;
         }
-        let result = self
-            .repository
-            .as_ref()
-            .expect("repository exists")
-            .list_memos_with_order(self.state.sort_order);
+        let repository = self.repository.as_ref().expect("repository exists");
+        let result = if tags.is_empty() {
+            repository.list_memos_with_order(self.state.sort_order)
+        } else {
+            let names: Vec<&str> = tags.iter().map(String::as_str).collect();
+            repository.filter_by_tags_with_order(&names, self.state.sort_order)
+        };
         if result.is_ok() {
-            self.state.narrowing_tag.clear();
+            self.state.narrowing_tag = tags;
             self.state.search_query = None;
         }
         self.display_memos(context, result);
@@ -630,8 +676,20 @@ impl ModalWorld for TagbaseMemosWorld {
                     chars.extend(self.world_chars());
                 }
             }
+            "filter-tags-ui" => self.filter_tags_ui(context, &mut chars),
+            "filter-tags" => {
+                if let ActionArgument::String(value) = argument {
+                    match serde_json::from_str(&value) {
+                        Ok(tags) => self.filter_tags(context, tags),
+                        Err(error) => self.display_error(context, error),
+                    }
+                } else {
+                    self.display_error(context, "絞り込みタグの指定が不正です");
+                }
+                chars.extend(self.world_chars());
+            }
             "list-all" => {
-                self.refresh_all(context);
+                self.filter_tags(context, Vec::new());
                 chars.extend(self.world_chars());
             }
             "edit-title-ui" => self.edit_title_ui(context, &mut chars),

@@ -269,6 +269,76 @@ fn e2e_scenarios() {
 
 #[test]
 #[ignore = "GPU が必要なため `mise r e2e` で実行する"]
+fn tag_filter_toggle_preserves_following_rows() {
+    if std::env::var("E2E_HEADED").is_ok_and(|v| v == "1")
+        || std::env::var("E2E_SELECT").is_ok_and(|v| v == "1")
+    {
+        return;
+    }
+    let root = Path::new(env!("CARGO_TARGET_TMPDIR"))
+        .join(format!("tag_filter_toggle_{}", std::process::id()));
+    let scenario = root.join("scenario.jsonl");
+    let snapshots = root.join("snapshots");
+    std::fs::create_dir_all(&root).expect("create tag filter test directory");
+    std::fs::write(
+        &scenario,
+        r#"{"Command":["mode","tagbase","None"]}
+{"Command":["action_recorder","wait",{"Integer":1500}]}
+{"Command":["tagbase-memo","filter-tags-ui","None"]}
+{"Command":["action_recorder","wait",{"Integer":1500}]}
+{"Command":["edit","next","None"]}
+{"Command":["edit","next","None"]}
+{"Command":["action_recorder","wait",{"Integer":1500}]}
+{"Command":["action_recorder","snapshot",{"String":"before"}]}
+{"Keytype":" "}
+{"Command":["action_recorder","wait",{"Integer":32}]}
+{"Command":["action_recorder","snapshot",{"String":"checking"}]}
+{"Command":["action_recorder","wait",{"Integer":1500}]}
+{"Command":["action_recorder","snapshot",{"String":"checked"}]}
+{"ImeInput":" "}
+{"Command":["action_recorder","wait",{"Integer":1500}]}
+{"Command":["action_recorder","snapshot",{"String":"unchecked"}]}
+{"Command":["system","exit","None"]}
+"#,
+    )
+    .expect("write tag filter scenario");
+    run_scenario(&scenario, &snapshots, false, None).expect("run tag filter scenario");
+
+    let read_image = |name| {
+        image::open(snapshots.join(format!("{name}.png")))
+            .expect("open tag filter snapshot")
+            .to_rgba8()
+    };
+    let before = read_image("before");
+    let [checking, checked, unchecked] = ["checking", "checked", "unchecked"].map(read_image);
+    assert!(checked != before, "the checked mark must be visible");
+
+    // 800×600 の既定ウィンドウで、scratch とその次の todo の間は y=360。
+    let following_rows = |image: &RgbaImage| {
+        image::imageops::crop_imm(image, 0, 360, image.width(), image.height() - 360).to_image()
+    };
+    let expected_rows = following_rows(&before);
+    for (name, image, marker) in [
+        ("checking", &checking, 'x'),
+        ("checked", &checked, 'x'),
+        ("unchecked", &unchecked, ' '),
+    ] {
+        let text = std::fs::read_to_string(snapshots.join(format!("{name}.txt"))).unwrap();
+        assert!(text.contains(&format!(r#"[{marker}] scratch\n[ ] todo\n[ ] works\n"#)));
+        assert!(
+            following_rows(image) == expected_rows,
+            "rows after scratch changed in {name}: {}",
+            snapshots.display()
+        );
+    }
+    assert!(
+        unchecked == before,
+        "unchecking must restore the original image"
+    );
+}
+
+#[test]
+#[ignore = "GPU が必要なため `mise r e2e` で実行する"]
 fn closing_modal_fades_over_the_parent_modal() {
     if std::env::var("E2E_HEADED").is_ok_and(|v| v == "1")
         || std::env::var("E2E_SELECT").is_ok_and(|v| v == "1")

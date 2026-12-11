@@ -5,6 +5,7 @@ mod query;
 mod tagbase_state;
 
 use std::{
+    collections::BTreeSet,
     fmt, fs,
     io::{self, Write},
     path::{Component, Path, PathBuf},
@@ -269,6 +270,20 @@ impl TagbaseMemo {
         self.select(Query::default(), order)
     }
 
+    /// 設定と保管庫内の全メモ（非表示を含む）から絞り込み候補を集める。
+    /// 重複を除外し、タグ名の昇順で返す。
+    pub fn filter_tag_candidates(&self) -> Result<Vec<String>> {
+        let mut tags = BTreeSet::from([
+            self.settings.default_tag.clone(),
+            self.settings.invisible_tag.clone(),
+        ]);
+        tags.extend(self.settings.tag_definitions.iter().cloned());
+        for memo in self.read_memos()? {
+            tags.extend(memo?.content.tags);
+        }
+        Ok(tags.into_iter().collect())
+    }
+
     pub fn search(&self, input: &str) -> Result<Vec<Memo>> {
         self.search_with_order(input, SortOrder::Desc)
     }
@@ -300,17 +315,23 @@ impl TagbaseMemo {
         )
     }
 
-    fn select(&self, query: Query, order: SortOrder) -> Result<Vec<Memo>> {
+    fn read_memos(&self) -> Result<impl Iterator<Item = Result<Memo>> + '_> {
         let mut paths = Vec::new();
         collect_paths(&self.root.join("memos"), &mut paths)?;
         paths.sort();
-        let show_hidden = query.tags.contains(&self.settings.invisible_tag);
-        let mut memos = Vec::new();
-        for path in paths {
+        Ok(paths.into_iter().map(|path| {
             let id = path
                 .strip_prefix(&self.root)
                 .expect("path belongs to repository");
-            let memo = self.get_memo(id)?;
+            self.get_memo(id)
+        }))
+    }
+
+    fn select(&self, query: Query, order: SortOrder) -> Result<Vec<Memo>> {
+        let show_hidden = query.tags.contains(&self.settings.invisible_tag);
+        let mut memos = Vec::new();
+        for memo in self.read_memos()? {
+            let memo = memo?;
             let content = &memo.content;
             if !show_hidden && content.tags.contains(&self.settings.invisible_tag) {
                 continue;

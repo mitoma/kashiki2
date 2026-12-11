@@ -148,6 +148,30 @@ fn keyword_search_is_case_insensitive_and_does_not_implicitly_filter_default_tag
 }
 
 #[test]
+fn tag_filter_candidates_include_settings_and_tags_from_hidden_memos() {
+    let directory = tempdir().unwrap();
+    let settings = Settings {
+        tag_definitions: vec!["work".to_owned(), "work".to_owned()],
+        default_tag: "initial".to_owned(),
+        invisible_tag: "hidden".to_owned(),
+    };
+    fs::write(
+        directory.path().join("kashikishi-tagbase-settings.toml"),
+        toml::to_string(&settings).unwrap(),
+    )
+    .unwrap();
+    let repository = TagbaseMemo::new(directory.path()).unwrap();
+    create(&repository, "Visible", "", &["work", "custom"]);
+    create(&repository, "Hidden", "", &["hidden", "private tag"]);
+
+    assert_eq!(
+        repository.filter_tag_candidates().unwrap(),
+        ["custom", "hidden", "initial", "private tag", "work"]
+    );
+    assert_eq!(repository.list_memos().unwrap().len(), 1);
+}
+
+#[test]
 fn tags_are_exact_and_use_and_conditions_with_unrestricted_names() {
     let (_directory, repository) = repository();
     let memo = create(
@@ -379,6 +403,10 @@ fn malformed_front_matter_reports_file_path_instead_of_skipping_it() {
             } => assert_eq!(error_path, path),
             error => panic!("unexpected error: {error}"),
         }
+        assert!(matches!(
+            repository.filter_tag_candidates(),
+            Err(Error::Format { path: error_path, .. }) if error_path == path
+        ));
     }
 }
 

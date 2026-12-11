@@ -7,7 +7,10 @@ use glam::{Quat, Vec3};
 use log::info;
 use similar::{ChangeTag, capture_diff_slices};
 use stroke_parser::Action;
-use text_buffer::action::EditorOperation;
+use text_buffer::{
+    action::EditorOperation,
+    caret::{Caret, CaretType},
+};
 
 use font_rasterizer::{
     char_width_calcurator::CharWidthCalculator, glyph_instances::GlyphInstances,
@@ -32,10 +35,28 @@ const TITLE_TEXT_INDEX: usize = 0;
 const SEARCH_TEXT_INDEX: usize = 1;
 const SELECT_ITEMS_TEXT_INDEX: usize = 2;
 
+type SelectionAction = Box<dyn Fn(&[usize]) -> Action>;
+
+#[derive(Default)]
+struct MultiSelection {
+    checked: BTreeSet<usize>,
+    confirm: Option<SelectionAction>,
+}
+
+impl MultiSelection {
+    fn marker(&self, index: usize) -> char {
+        if self.checked.contains(&index) {
+            'x'
+        } else {
+            ' '
+        }
+    }
+}
+
 pub struct SelectBox {
     current_selection: usize,
     options: Vec<SelectOption>,
-    selected_options: Option<BTreeSet<usize>>,
+    multi_selection: Option<MultiSelection>,
     //title_text_edit: TextEdit,
     //search_text_edit: TextEdit,
     //select_items_text_edit: TextEdit,
@@ -63,7 +84,7 @@ impl SelectBox {
         options: Vec<SelectOption>,
         default_narrow: Option<String>,
     ) -> Self {
-        Self::inner_new(context, message, options, default_narrow, true, false)
+        Self::inner_new(context, message, options, default_narrow, true, None)
     }
 
     pub fn new_without_action_name(
@@ -72,7 +93,7 @@ impl SelectBox {
         options: Vec<SelectOption>,
         default_narrow: Option<String>,
     ) -> Self {
-        Self::inner_new(context, message, options, default_narrow, false, false)
+        Self::inner_new(context, message, options, default_narrow, false, None)
     }
 
     /// Space またはクリックで選択を切り替え、Enter で確定する複数選択。
@@ -86,7 +107,14 @@ impl SelectBox {
         options: Vec<SelectOption>,
         default_narrow: Option<String>,
     ) -> Self {
-        Self::inner_new(context, message, options, default_narrow, true, true)
+        Self::inner_new(
+            context,
+            message,
+            options,
+            default_narrow,
+            true,
+            Some(MultiSelection::default()),
+        )
     }
 
     /// アクション名を表示しない複数選択。操作・確定方法は `new_multi_select` と同じ。
@@ -96,7 +124,40 @@ impl SelectBox {
         options: Vec<SelectOption>,
         default_narrow: Option<String>,
     ) -> Self {
-        Self::inner_new(context, message, options, default_narrow, false, true)
+        Self::inner_new(
+            context,
+            message,
+            options,
+            default_narrow,
+            false,
+            Some(MultiSelection::default()),
+        )
+    }
+
+    /// 表示名と初期チェック状態を持つ選択肢から、確定時に一つのアクションを作る。
+    ///
+    /// `confirm` には元の選択肢順でインデックスを渡す。未選択なら空、キャンセルなら呼ばない。
+    pub fn new_multi_select_with_confirmation(
+        context: &UiContext,
+        message: String,
+        options: Vec<(String, bool)>,
+        confirm: impl Fn(&[usize]) -> Action + 'static,
+    ) -> Self {
+        let mut selection = MultiSelection {
+            confirm: Some(Box::new(confirm)),
+            ..MultiSelection::default()
+        };
+        let options = options
+            .into_iter()
+            .enumerate()
+            .map(|(index, (label, checked))| {
+                if checked {
+                    selection.checked.insert(index);
+                }
+                SelectOption::new_multiple(label, Vec::new())
+            })
+            .collect();
+        Self::inner_new(context, message, options, None, false, Some(selection))
     }
 
     pub fn without_cancellable(self) -> Self {
@@ -112,9 +173,9 @@ impl SelectBox {
         options: Vec<SelectOption>,
         default_narrow: Option<String>,
         show_action_name: bool,
-        multi_select: bool,
+        multi_selection: Option<MultiSelection>,
     ) -> Self {
-        if multi_select {
+        if multi_selection.is_some() {
             context.register_string("[x] ".into());
         }
         let mut layout = StackLayout::new(context.global_direction());
@@ -146,7 +207,7 @@ impl SelectBox {
         let mut result = Self {
             current_selection: 0,
             options,
-            selected_options: multi_select.then(BTreeSet::new),
+            multi_selection,
             layout,
             action_queue_sender: context.action_sender(),
             char_width_calcurator: context.char_width_calcurator().clone(),
@@ -308,11 +369,8 @@ impl SelectBox {
     }
 
     fn with_selection_marker(&self, index: usize, text: String) -> String {
-        match &self.selected_options {
-            Some(selected) => {
-                let marker = if selected.contains(&index) { 'x' } else { ' ' };
-                format!("[{marker}] {text}")
-            }
+        match &self.multi_selection {
+            Some(selection) => format!("[{}] {text}", selection.marker(index)),
             None => text,
         }
     }
@@ -322,11 +380,19 @@ impl SelectBox {
             .narrowd_options()
             .get(self.current_selection)
             .map(|(index, _)| *index);
-        if let (Some(index), Some(selected)) = (index, &mut self.selected_options) {
-            if !selected.insert(index) {
-                selected.remove(&index);
+        if let (Some(index), Some(selection)) = (index, &mut self.multi_selection) {
+            if !selection.checked.insert(index) {
+                selection.checked.remove(&index);
             }
-            self.update_select_items_text_edit();
+            let marker = selection.marker(index);
+            let caret =
+                Caret::new_without_event([self.selection_offset(), 1].into(), CaretType::Primary);
+            let items = self.select_items_text_edit_mut();
+            // 行全体を差し替えると後続行も移動するため、改行には触れず印だけを置き換える。
+            items.editor_operation(&EditorOperation::UnMark);
+            items.editor_operation(&EditorOperation::MoveTo(caret));
+            items.editor_operation(&EditorOperation::InsertChar(marker));
+            items.editor_operation(&EditorOperation::Delete);
         }
     }
 
@@ -435,11 +501,11 @@ impl Model for SelectBox {
     fn editor_operation(&mut self, op: &EditorOperation) {
         let narrowed_options_len = self.narrowd_options().len();
         match op {
-            EditorOperation::InsertChar(' ') if self.selected_options.is_some() => {
+            EditorOperation::InsertChar(' ') if self.multi_selection.is_some() => {
                 self.toggle_current_selection();
             }
             EditorOperation::InsertString(text)
-                if self.selected_options.is_some() && text == " " =>
+                if self.multi_selection.is_some() && text == " " =>
             {
                 self.toggle_current_selection();
             }
@@ -474,13 +540,18 @@ impl Model for SelectBox {
                 self.update_select_items_text_edit();
             }
             EditorOperation::InsertEnter => {
-                if let Some(selected) = &self.selected_options {
+                if let Some(selection) = &self.multi_selection {
                     self.action_queue_sender
                         .send(Action::new_command("world", "remove-current"))
                         .unwrap();
-                    for index in selected {
-                        for action in &self.options[*index].actions {
-                            self.action_queue_sender.send(action.clone()).unwrap();
+                    if let Some(confirm) = &selection.confirm {
+                        let indices = selection.checked.iter().copied().collect::<Vec<_>>();
+                        self.action_queue_sender.send(confirm(&indices)).unwrap();
+                    } else {
+                        for index in &selection.checked {
+                            for action in &self.options[*index].actions {
+                                self.action_queue_sender.send(action.clone()).unwrap();
+                            }
                         }
                     }
                 } else if let Some((_, option)) = self.narrowd_options().get(self.current_selection)
@@ -543,7 +614,7 @@ impl Model for SelectBox {
                 let selection = self.visible_start + character.position.row;
                 if selection < self.narrowd_options().len() {
                     self.current_selection = selection;
-                    if self.selected_options.is_some() {
+                    if self.multi_selection.is_some() {
                         self.toggle_current_selection();
                         self.update_current_selection();
                     } else {
@@ -669,7 +740,7 @@ mod tests {
                         )
                     })
                     .collect(),
-                selected_options: None,
+                multi_selection: None,
                 layout,
                 action_queue_sender: sender,
                 char_width_calcurator: Arc::new(CharWidthCalculator::new(Arc::new(vec![]))),
@@ -692,10 +763,59 @@ mod tests {
 
     fn multi_select_box(option_count: usize) -> (SelectBox, Receiver<Action>) {
         let (mut model, receiver) = select_box(option_count);
-        model.selected_options = Some(BTreeSet::new());
+        model.multi_selection = Some(MultiSelection::default());
         model.update_select_items_text_edit();
         model.update_current_selection();
         (model, receiver)
+    }
+
+    fn multi_select_with_confirmation(checked: BTreeSet<usize>) -> (SelectBox, Receiver<Action>) {
+        let (mut model, receiver) = select_box(3);
+        model.multi_selection = Some(MultiSelection {
+            checked,
+            confirm: Some(Box::new(|indices| {
+                Action::new_command_with_argument("test", "confirm", &format!("{indices:?}"))
+            })),
+        });
+        model.update_select_items_text_edit();
+        (model, receiver)
+    }
+
+    #[test]
+    fn multi_select_confirmation_sends_prechecked_and_visible_choices_together() {
+        let (mut model, receiver) = multi_select_with_confirmation(BTreeSet::from([2]));
+        assert!(model.to_string().contains("[x] option 2"));
+        model.editor_operation(&EditorOperation::InsertString("option 0".into()));
+        model.editor_operation(&EditorOperation::InsertChar(' '));
+        model.editor_operation(&EditorOperation::InsertEnter);
+        assert_eq!(
+            receiver.try_iter().collect::<Vec<_>>(),
+            [
+                Action::new_command("world", "remove-current"),
+                Action::new_command_with_argument("test", "confirm", "[0, 2]"),
+            ]
+        );
+    }
+
+    #[test]
+    fn multi_select_confirmation_distinguishes_empty_selection_from_cancelling() {
+        let (mut model, receiver) = multi_select_with_confirmation(BTreeSet::from([0]));
+        model.editor_operation(&EditorOperation::UnMark);
+        assert_eq!(
+            receiver.try_iter().collect::<Vec<_>>(),
+            [Action::new_command("world", "remove-current")]
+        );
+
+        let (mut model, receiver) = multi_select_with_confirmation(BTreeSet::from([0]));
+        model.editor_operation(&EditorOperation::InsertChar(' '));
+        model.editor_operation(&EditorOperation::InsertEnter);
+        assert_eq!(
+            receiver.try_iter().collect::<Vec<_>>(),
+            [
+                Action::new_command("world", "remove-current"),
+                Action::new_command_with_argument("test", "confirm", "[]"),
+            ]
+        );
     }
 
     #[test]
@@ -809,8 +929,7 @@ mod tests {
 
     #[test]
     fn multi_select_click_toggles_instead_of_confirming() {
-        let (mut model, receiver) = select_box(3);
-        model.selected_options = Some(BTreeSet::new());
+        let (mut model, receiver) = multi_select_box(3);
         let target = model.click_target(&query(-3.0, 0.0)).unwrap();
         target
             .model

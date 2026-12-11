@@ -46,6 +46,11 @@
     },
     {
         "namespace": "tagbase-memo",
+        "name": "filter-tags-ui",
+        "description": "タグを選んで絞り込む"
+    },
+    {
+        "namespace": "tagbase-memo",
         "name": "list-all",
         "description": "タグメモをすべて表示"
     },
