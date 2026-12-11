@@ -1,4 +1,7 @@
-use std::sync::{Arc, mpsc::Sender};
+use std::{
+    collections::BTreeSet,
+    sync::{Arc, mpsc::Sender},
+};
 
 use glam::{Quat, Vec3};
 use log::info;
@@ -32,6 +35,7 @@ const SELECT_ITEMS_TEXT_INDEX: usize = 2;
 pub struct SelectBox {
     current_selection: usize,
     options: Vec<SelectOption>,
+    selected_options: Option<BTreeSet<usize>>,
     //title_text_edit: TextEdit,
     //search_text_edit: TextEdit,
     //select_items_text_edit: TextEdit,
@@ -59,10 +63,34 @@ impl SelectBox {
         options: Vec<SelectOption>,
         default_narrow: Option<String>,
     ) -> Self {
-        Self::inner_new(context, message, options, default_narrow, true, true)
+        Self::inner_new(context, message, options, default_narrow, true, false)
     }
 
     pub fn new_without_action_name(
+        context: &UiContext,
+        message: String,
+        options: Vec<SelectOption>,
+        default_narrow: Option<String>,
+    ) -> Self {
+        Self::inner_new(context, message, options, default_narrow, false, false)
+    }
+
+    /// Space またはクリックで選択を切り替え、Enter で確定する複数選択。
+    ///
+    /// 初期状態は全項目未選択。絞り込みで隠れた選択も保持する。
+    /// 確定時はモーダルを閉じ、選択項目のアクションを元の項目順に送信する。
+    /// 未選択で確定した場合はモーダルを閉じるだけで、キャンセル時も実行しない。
+    pub fn new_multi_select(
+        context: &UiContext,
+        message: String,
+        options: Vec<SelectOption>,
+        default_narrow: Option<String>,
+    ) -> Self {
+        Self::inner_new(context, message, options, default_narrow, true, true)
+    }
+
+    /// アクション名を表示しない複数選択。操作・確定方法は `new_multi_select` と同じ。
+    pub fn new_multi_select_without_action_name(
         context: &UiContext,
         message: String,
         options: Vec<SelectOption>,
@@ -84,8 +112,11 @@ impl SelectBox {
         options: Vec<SelectOption>,
         default_narrow: Option<String>,
         show_action_name: bool,
-        cancellable: bool,
+        multi_select: bool,
     ) -> Self {
+        if multi_select {
+            context.register_string("[x] ".into());
+        }
         let mut layout = StackLayout::new(context.global_direction());
 
         let title_text_edit = {
@@ -115,11 +146,12 @@ impl SelectBox {
         let mut result = Self {
             current_selection: 0,
             options,
+            selected_options: multi_select.then(BTreeSet::new),
             layout,
             action_queue_sender: context.action_sender(),
             char_width_calcurator: context.char_width_calcurator().clone(),
             show_action_name,
-            cancellable,
+            cancellable: true,
             max_line: 10,
             visible_start: 0,
         };
@@ -145,15 +177,16 @@ impl SelectBox {
         self.layout.models_mut()[SELECT_ITEMS_TEXT_INDEX].as_mut()
     }
 
-    fn narrowd_options(&self) -> Vec<&SelectOption> {
+    fn narrowd_options(&self) -> Vec<(usize, &SelectOption)> {
         let text = self.search_text_edit().to_string();
         let search_keywords = text.split_whitespace().collect::<Vec<_>>();
         if search_keywords.is_empty() {
-            return self.options.iter().collect::<Vec<_>>();
+            return self.options.iter().enumerate().collect::<Vec<_>>();
         }
         self.options
             .iter()
-            .filter(|op| {
+            .enumerate()
+            .filter(|(_, op)| {
                 if self.show_action_name {
                     op.contains_all(&search_keywords)
                 } else {
@@ -174,7 +207,7 @@ impl SelectBox {
     fn max_narrowd_options_len(&self) -> usize {
         self.narrowd_options()
             .iter()
-            .map(|opt| self.char_width_calcurator.len(&opt.option_string(0)))
+            .map(|(_, opt)| self.char_width_calcurator.len(&opt.option_string(0)))
             .max()
             .unwrap_or(0)
     }
@@ -193,8 +226,8 @@ impl SelectBox {
         let next_text: Vec<String> = self
             .narrowd_options()
             .iter()
-            .map(|s| {
-                if self.show_action_name {
+            .map(|(index, s)| {
+                let text = if self.show_action_name {
                     // option 毎に文字列をキャッシュするとかもう少し効率のいい方法はあるだろうけど
                     // 今はめんどいのでこれぐらい雑に済ませておく
                     s.option_string(
@@ -204,7 +237,8 @@ impl SelectBox {
                     )
                 } else {
                     s.option_string_short()
-                }
+                };
+                self.with_selection_marker(*index, text)
             })
             .collect();
         let next_text_line_count = next_text.len();
@@ -271,6 +305,29 @@ impl SelectBox {
 
     fn selection_offset(&self) -> usize {
         self.current_selection - self.visible_start
+    }
+
+    fn with_selection_marker(&self, index: usize, text: String) -> String {
+        match &self.selected_options {
+            Some(selected) => {
+                let marker = if selected.contains(&index) { 'x' } else { ' ' };
+                format!("[{marker}] {text}")
+            }
+            None => text,
+        }
+    }
+
+    fn toggle_current_selection(&mut self) {
+        let index = self
+            .narrowd_options()
+            .get(self.current_selection)
+            .map(|(index, _)| *index);
+        if let (Some(index), Some(selected)) = (index, &mut self.selected_options) {
+            if !selected.insert(index) {
+                selected.remove(&index);
+            }
+            self.update_select_items_text_edit();
+        }
     }
 
     fn hovered_selection(&self, query: &ClickQuery) -> Option<usize> {
@@ -378,6 +435,14 @@ impl Model for SelectBox {
     fn editor_operation(&mut self, op: &EditorOperation) {
         let narrowed_options_len = self.narrowd_options().len();
         match op {
+            EditorOperation::InsertChar(' ') if self.selected_options.is_some() => {
+                self.toggle_current_selection();
+            }
+            EditorOperation::InsertString(text)
+                if self.selected_options.is_some() && text == " " =>
+            {
+                self.toggle_current_selection();
+            }
             EditorOperation::InsertChar(_)
             | EditorOperation::InsertString(_)
             | EditorOperation::Backspace
@@ -405,11 +470,21 @@ impl Model for SelectBox {
                 self.update_select_items_text_edit();
             }
             EditorOperation::BufferLast => {
-                self.current_selection = narrowed_options_len - 1;
+                self.current_selection = narrowed_options_len.saturating_sub(1);
                 self.update_select_items_text_edit();
             }
             EditorOperation::InsertEnter => {
-                if let Some(option) = self.narrowd_options().get(self.current_selection) {
+                if let Some(selected) = &self.selected_options {
+                    self.action_queue_sender
+                        .send(Action::new_command("world", "remove-current"))
+                        .unwrap();
+                    for index in selected {
+                        for action in &self.options[*index].actions {
+                            self.action_queue_sender.send(action.clone()).unwrap();
+                        }
+                    }
+                } else if let Some((_, option)) = self.narrowd_options().get(self.current_selection)
+                {
                     self.action_queue_sender
                         .send(Action::new_command("world", "remove-current"))
                         .unwrap();
@@ -468,7 +543,12 @@ impl Model for SelectBox {
                 let selection = self.visible_start + character.position.row;
                 if selection < self.narrowd_options().len() {
                     self.current_selection = selection;
-                    self.editor_operation(&EditorOperation::InsertEnter);
+                    if self.selected_options.is_some() {
+                        self.toggle_current_selection();
+                        self.update_current_selection();
+                    } else {
+                        self.editor_operation(&EditorOperation::InsertEnter);
+                    }
                 }
                 crate::layout_engine::ModelOperationResult::RequireReLayout
             }
@@ -494,12 +574,14 @@ impl Model for SelectBox {
             // 選択肢の文字列が出てこないので全選択肢の文字列を出力する
             self.options
                 .iter()
-                .map(|s| {
-                    if self.show_action_name {
+                .enumerate()
+                .map(|(index, s)| {
+                    let text = if self.show_action_name {
                         s.option_string(0)
                     } else {
                         s.option_string_short()
-                    }
+                    };
+                    self.with_selection_marker(index, text)
                 })
                 .collect::<Vec<String>>()
                 .join(""),
@@ -587,6 +669,7 @@ mod tests {
                         )
                     })
                     .collect(),
+                selected_options: None,
                 layout,
                 action_queue_sender: sender,
                 char_width_calcurator: Arc::new(CharWidthCalculator::new(Arc::new(vec![]))),
@@ -605,6 +688,165 @@ mod tests {
             WindowSize::new(1000, 1000),
             Mat4::from_scale(Vec3::new(0.1, 0.1, -0.1)),
         )
+    }
+
+    fn multi_select_box(option_count: usize) -> (SelectBox, Receiver<Action>) {
+        let (mut model, receiver) = select_box(option_count);
+        model.selected_options = Some(BTreeSet::new());
+        model.update_select_items_text_edit();
+        model.update_current_selection();
+        (model, receiver)
+    }
+
+    #[test]
+    fn multi_select_space_toggles_without_executing_or_changing_search() {
+        for show_action_name in [false, true] {
+            let (mut model, receiver) = multi_select_box(3);
+            model.show_action_name = show_action_name;
+            model.editor_operation(&EditorOperation::InsertChar(' '));
+            let text = model.select_items_text_edit_mut().to_string();
+            assert!(text.starts_with("[x] option 0"));
+            assert!(text.contains("[ ] option 1"));
+            assert!(model.to_string().contains("[x] option 0"));
+            assert_eq!(model.search_text_edit().to_string(), "");
+            assert!(receiver.try_recv().is_err());
+
+            model.editor_operation(&EditorOperation::InsertString(" ".into()));
+            assert!(
+                model
+                    .select_items_text_edit_mut()
+                    .to_string()
+                    .starts_with("[ ] option 0")
+            );
+            model.editor_operation(&EditorOperation::Next);
+            model.editor_operation(&EditorOperation::InsertString(" ".into()));
+            model.editor_operation(&EditorOperation::InsertEnter);
+            assert_eq!(
+                receiver.try_iter().collect::<Vec<_>>(),
+                vec![
+                    Action::new_command("world", "remove-current"),
+                    Action::new_command("test", "option-1"),
+                ]
+            );
+        }
+    }
+
+    #[test]
+    fn multi_select_keeps_filtered_and_scrolled_selections_in_original_order() {
+        let (mut model, receiver) = multi_select_box(20);
+        model.options[1]
+            .actions
+            .push(Action::new_command("test", "extra"));
+        model.editor_operation(&EditorOperation::BufferLast);
+        assert!(model.visible_start > 0);
+        model.editor_operation(&EditorOperation::InsertChar(' '));
+        model.editor_operation(&EditorOperation::InsertString("option 1".into()));
+        model.editor_operation(&EditorOperation::BufferHead);
+        model.editor_operation(&EditorOperation::InsertChar(' '));
+        for _ in 0..8 {
+            model.editor_operation(&EditorOperation::Backspace);
+        }
+        let text = model.select_items_text_edit_mut().to_string();
+        assert!(text.contains("[x] option 1\n"));
+        assert!(receiver.try_recv().is_err());
+
+        model.editor_operation(&EditorOperation::InsertString("missing".into()));
+        model.editor_operation(&EditorOperation::BufferLast);
+        model.editor_operation(&EditorOperation::InsertChar(' '));
+        model.editor_operation(&EditorOperation::Next);
+        model.editor_operation(&EditorOperation::Previous);
+        model.editor_operation(&EditorOperation::InsertEnter);
+        assert_eq!(
+            receiver.try_iter().collect::<Vec<_>>(),
+            vec![
+                Action::new_command("world", "remove-current"),
+                Action::new_command("test", "option-1"),
+                Action::new_command("test", "extra"),
+                Action::new_command("test", "option-19"),
+            ]
+        );
+    }
+
+    #[test]
+    fn multi_select_distinguishes_options_with_identical_labels() {
+        let (mut model, receiver) = multi_select_box(2);
+        model.options[1].text = model.options[0].text.clone();
+        model.editor_operation(&EditorOperation::Next);
+        model.editor_operation(&EditorOperation::InsertChar(' '));
+        model.editor_operation(&EditorOperation::InsertEnter);
+        assert_eq!(
+            receiver.try_iter().collect::<Vec<_>>(),
+            vec![
+                Action::new_command("world", "remove-current"),
+                Action::new_command("test", "option-1"),
+            ]
+        );
+    }
+
+    #[test]
+    fn multi_select_empty_confirmation_and_cancellation_do_not_execute_options() {
+        for option_count in [0, 3] {
+            let (mut model, receiver) = multi_select_box(option_count);
+            model.editor_operation(&EditorOperation::BufferLast);
+            model.editor_operation(&EditorOperation::InsertEnter);
+            assert_eq!(
+                receiver.try_iter().collect::<Vec<_>>(),
+                vec![Action::new_command("world", "remove-current")]
+            );
+        }
+        let (mut model, receiver) = multi_select_box(3);
+        model.editor_operation(&EditorOperation::InsertChar(' '));
+        model.cancellable = false;
+        model.editor_operation(&EditorOperation::UnMark);
+        assert!(receiver.try_recv().is_err());
+        model.cancellable = true;
+        model.editor_operation(&EditorOperation::UnMark);
+        assert_eq!(
+            receiver.try_iter().collect::<Vec<_>>(),
+            vec![Action::new_command("world", "remove-current")]
+        );
+    }
+
+    #[test]
+    fn multi_select_click_toggles_instead_of_confirming() {
+        let (mut model, receiver) = select_box(3);
+        model.selected_options = Some(BTreeSet::new());
+        let target = model.click_target(&query(-3.0, 0.0)).unwrap();
+        target
+            .model
+            .model_operation(&crate::layout_engine::ModelOperation::MoveToClick(
+                target.character,
+            ));
+        assert!(
+            model
+                .select_items_text_edit_mut()
+                .to_string()
+                .contains("[x] option 1")
+        );
+        assert!(receiver.try_recv().is_err());
+        model.editor_operation(&EditorOperation::InsertEnter);
+        assert_eq!(
+            receiver.try_iter().collect::<Vec<_>>(),
+            vec![
+                Action::new_command("world", "remove-current"),
+                Action::new_command("test", "option-1"),
+            ]
+        );
+    }
+
+    #[test]
+    fn single_select_space_remains_search_input() {
+        let (mut model, receiver) = select_box(3);
+        model.editor_operation(&EditorOperation::InsertChar(' '));
+        model.editor_operation(&EditorOperation::InsertString(" ".into()));
+        assert_eq!(model.search_text_edit().to_string(), "  ");
+        assert!(
+            model
+                .select_items_text_edit_mut()
+                .to_string()
+                .starts_with("option 0")
+        );
+        assert!(receiver.try_recv().is_err());
     }
 
     #[test]
