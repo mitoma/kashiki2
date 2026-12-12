@@ -5,11 +5,11 @@ use std::{
     sync::OnceLock,
 };
 
-use chrono::{DateTime, FixedOffset, TimeZone};
 use font_rasterizer::{
     glyph_instances::GlyphInstances, glyph_vertex_buffer::Direction,
     vector_instances::VectorInstances,
 };
+use jiff::{SignedDuration, ZonedDateTime, civil::date, tz};
 use markdown_heading_splitter::{Heading, leading_heading};
 use stroke_parser::{Action, ActionArgument};
 use tagbase_memo::{
@@ -177,7 +177,7 @@ impl TagbaseMemosWorld {
         } else {
             memo.content.tags.join(", ")
         };
-        let updated = memo.updated_at.format("%Y-%m-%d %H:%M");
+        let updated = memo.updated_at.strftime("%Y-%m-%d %H:%M");
         format!("{title}\nタグ: {tags}\n更新: {updated}")
     }
 
@@ -784,21 +784,22 @@ fn open_memo_options(
     opened_options.chain(stored_options).collect()
 }
 
-static FIXED_CLOCK_BASE: OnceLock<DateTime<FixedOffset>> = OnceLock::new();
+static FIXED_CLOCK_BASE: OnceLock<ZonedDateTime> = OnceLock::new();
 
 /// E2E 用。メモの日時を、固定の基準時刻にテスト用時計の経過時間を足したものにする
 pub(crate) fn use_fixed_tagbase_clock() {
-    let base = FixedOffset::east_opt(9 * 3600)
-        .and_then(|offset| offset.with_ymd_and_hms(2026, 1, 1, 9, 0, 0).single())
+    let base = date(2026, 1, 1)
+        .at(9, 0, 0, 0)
+        .to_zoned_datetime(tz::offset(9).to_time_zone())
         .expect("valid fixed datetime");
     let _ = FIXED_CLOCK_BASE.set(base);
 }
 
 fn open_repository() -> TagbaseResult<TagbaseMemo> {
     let repository = TagbaseMemo::new(tagbase_memos_root()?)?;
-    Ok(match FIXED_CLOCK_BASE.get().copied() {
+    Ok(match FIXED_CLOCK_BASE.get() {
         Some(base) => repository.with_clock(move || {
-            base + chrono::Duration::milliseconds(font_rasterizer::time::now_millis() as i64)
+            base + SignedDuration::from_millis(i64::from(font_rasterizer::time::now_millis()))
         }),
         None => repository,
     })
@@ -820,13 +821,13 @@ mod tests {
     use tagbase_memo::MemoContent;
 
     fn memo(id: &str, title: Option<&str>, text: &str) -> Memo {
-        let time = FixedOffset::east_opt(0)
-            .unwrap()
-            .with_ymd_and_hms(2026, 1, 1, 0, 0, 0)
+        let time = date(2026, 1, 1)
+            .at(0, 0, 0, 0)
+            .to_zoned_datetime(tz::TimeZone::UTC)
             .unwrap();
         Memo {
             id: PathBuf::from(id),
-            created_at: time,
+            created_at: time.clone(),
             updated_at: time,
             content: MemoContent {
                 title: title.map(str::to_owned),

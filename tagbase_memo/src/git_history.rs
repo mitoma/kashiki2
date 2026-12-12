@@ -4,8 +4,9 @@ use git2::{
     ErrorCode, IndexAddOption, Repository, RepositoryInitOptions, RepositoryOpenFlags,
     RepositoryState, Signature,
 };
+use jiff::ZonedDateTime;
 
-use crate::{Error, Result, SETTINGS_FILE, TagbaseMemo};
+use crate::{Error, Result, SETTINGS_FILE, TagbaseMemo, rfc3339};
 
 const STATE_FILE: &str = "kashikishi-state.toml";
 const PATHS: [&str; 3] = ["memos", SETTINGS_FILE, ".gitignore"];
@@ -68,7 +69,10 @@ impl TagbaseMemo {
         let signature = repository
             .signature()
             .or_else(|_| Signature::now("kashikishi", "kashikishi@localhost"))?;
-        let message = format!("メモを保存 {}", chrono::Local::now().to_rfc3339());
+        let message = format!(
+            "メモを保存 {}",
+            rfc3339::format(&ZonedDateTime::now(), false)
+        );
         let tree = repository.find_tree(tree_id)?;
         let parents: Vec<_> = parent.iter().collect();
         repository.commit(

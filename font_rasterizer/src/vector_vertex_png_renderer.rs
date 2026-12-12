@@ -99,6 +99,7 @@ async fn render_with_transform(
             memory_hints: wgpu::MemoryHints::Performance,
             trace: wgpu::Trace::default(),
             experimental_features: Default::default(),
+            default_queue: wgpu::QueueDescriptor::default(),
         })
         .await
         .unwrap();
@@ -116,6 +117,7 @@ async fn render_with_transform(
         format: wgpu::TextureFormat::Rgba8UnormSrgb,
         usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
         view_formats: &[],
+        texture_binding_view_dimension: None,
     });
     let render_view = render_texture.create_view(&wgpu::TextureViewDescriptor::default());
 
@@ -208,7 +210,7 @@ async fn render_with_transform(
 
     let _ = device
         .poll(wgpu::wgt::PollType::Wait {
-            submission_index: Some(submission_index),
+            submission_index,
             timeout: None,
         })
         .unwrap();

@@ -114,10 +114,11 @@ impl SvgBuffers {
 
 #[allow(non_upper_case_globals)]
 pub fn svg_to_vector_vertex(svg: &str) -> Result<VectorVertex, FontRasterizerError> {
-    let tree = usvg::Tree::from_str(svg, &usvg::Options::default()).map_err(|err| {
-        log::error!("svg parse error: {:?}", err);
-        FontRasterizerError::SvgParseError
-    })?;
+    let tree = usvg::Tree::from_str(svg, &usvg::Options::default(), &usvg::Resolvers::default())
+        .map_err(|err| {
+            log::error!("svg parse error: {:?}", err);
+            FontRasterizerError::SvgParseError
+        })?;
 
     let paths = collect_paths(tree.root().children());
 

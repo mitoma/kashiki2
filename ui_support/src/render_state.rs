@@ -289,7 +289,7 @@ impl RenderTarget {
             .formats
             .iter()
             .copied()
-            .find(wgpu::TextureFormat::is_srgb)
+            .find(wgpu::TextureFormat::has_srgb_suffix)
             .or_else(|| caps.formats.first().copied())
             .ok_or(GpuInitError::NoSurfaceFormat)?;
         let config = wgpu::SurfaceConfiguration {
@@ -572,6 +572,7 @@ impl RenderState {
                         | wgpu::TextureUsages::RENDER_ATTACHMENT
                         | wgpu::TextureUsages::TEXTURE_BINDING,
                     label: None,
+                    texture_binding_view_dimension: None,
                 };
                 let surface_texture = device.create_texture(&surface_texture_desc);
 
@@ -926,6 +927,7 @@ impl RenderState {
                             | wgpu::TextureUsages::RENDER_ATTACHMENT
                             | wgpu::TextureUsages::TEXTURE_BINDING,
                         label: None,
+                        texture_binding_view_dimension: None,
                     };
                     *surface_texture = self.context.device().create_texture(&surface_texture_desc);
 
@@ -1124,7 +1126,11 @@ impl RenderState {
 
         let result = self
             .render_target
-            .flush(&self.context, submission_index, &self.device_lost)
+            .flush(
+                &self.context,
+                submission_index.expect("submission index missing"),
+                &self.device_lost,
+            )
             .await;
         if self.device_lost() {
             Err(SurfaceAcquireError::DeviceLost)

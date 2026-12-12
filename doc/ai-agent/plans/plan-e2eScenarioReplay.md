@@ -54,7 +54,7 @@ kashikishi test --scenario kashikishi\e2e\scenarios\open_memo.jsonl --snapshot-d
 | 設定の読み書き | `KashikishiConfig::load/save`（`~/.config/kashikishi/config.json`） | ユーザー環境に依存する。終了時に上書きされる |
 | メモの読み書き | `CategorizedMemos::load_memos/save_memos`（`~/.config/kashikishi/categorized_memos.json`） | ユーザーのメモを読み、テスト中の入力で上書きしてしまう |
 | システムフォント | `FontCollector::add_system_fonts`、`config.font` | 環境ごとに字形が変わる |
-| 現在時刻 | `insert_date_select`（`chrono::Local::now`）、メモのバックアップ名 | 表示内容が実行日時で変わる |
+| 現在時刻 | `insert_date_select`、メモのバックアップ名 | 表示内容が実行日時で変わる |
 | クリップボード | `world:copy-display`（arboard） | OS のクリップボードを書き換える |
 | GPU / ドライバ | 描画全般 | 環境によって画素がわずかに変わる |
 | アニメーション | イージング、カメラ移動 | 撮影するフレームによって結果が変わる |

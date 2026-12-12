@@ -26,7 +26,7 @@ ui_support = { path = "../ui_support" }
 markdown_heading_splitter = { path = "../markdown_heading_splitter" }
 tagbase_memo = { path = "../tagbase_memo" }
 
-chrono = { workspace = true, features = ["serde"] }
+jiff = { workspace = true }
 clap = { workspace = true, features = ["derive"] }
 thiserror = { workspace = true }
 web-time = { workspace = true }

@@ -1,6 +1,6 @@
 use std::{collections::BTreeMap, fs, path::PathBuf};
 
-use chrono::{DateTime, Local};
+use jiff::ZonedDateTime;
 use serde::{Deserialize, Serialize};
 
 use crate::memos::Memos;
@@ -8,7 +8,7 @@ use crate::memos::Memos;
 #[derive(PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct Memo {
     #[serde(with = "crate::local_datetime_format")]
-    pub(crate) created_at: DateTime<Local>,
+    pub(crate) created_at: ZonedDateTime,
     pub(crate) title: Option<String>,
     pub(crate) text: String,
 }
@@ -16,7 +16,7 @@ pub(crate) struct Memo {
 impl Default for Memo {
     fn default() -> Self {
         Memo {
-            created_at: Local::now(),
+            created_at: ZonedDateTime::now(),
             title: None,
             text: "".to_string(),
         }
@@ -64,9 +64,9 @@ impl CategorizedMemos {
 
         let memos_file = memos_file();
         // 上記のファイルを memos.[現在日時].json にリネームして保存する
-        let now = chrono::Local::now();
+        let now = ZonedDateTime::now();
         let memos_file_backup =
-            memos_file.with_extension(format!("{}.json", now.format("%Y%m%d%H%M%S")));
+            memos_file.with_extension(format!("{}.json", now.strftime("%Y%m%d%H%M%S")));
         fs::rename(&memos_file, memos_file_backup)?;
 
         let memos_json = serde_json::to_string_pretty(self).unwrap();

@@ -2,6 +2,7 @@
 
 mod git_history;
 mod query;
+mod rfc3339;
 mod tagbase_state;
 
 use std::{
@@ -12,7 +13,7 @@ use std::{
     sync::Arc,
 };
 
-use chrono::{DateTime, FixedOffset, Local};
+use jiff::ZonedDateTime;
 use serde::{Deserialize, Serialize};
 use tempfile::NamedTempFile;
 use thiserror::Error;
@@ -79,15 +80,17 @@ pub struct MemoContent {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Memo {
     pub id: PathBuf,
-    pub created_at: DateTime<FixedOffset>,
-    pub updated_at: DateTime<FixedOffset>,
+    pub created_at: ZonedDateTime,
+    pub updated_at: ZonedDateTime,
     pub content: MemoContent,
 }
 
 #[derive(Serialize, Deserialize)]
 struct Metadata {
-    created_at: DateTime<FixedOffset>,
-    updated_at: DateTime<FixedOffset>,
+    #[serde(with = "rfc3339")]
+    created_at: ZonedDateTime,
+    #[serde(with = "rfc3339")]
+    updated_at: ZonedDateTime,
     #[serde(flatten)]
     content: MemoContent,
 }
@@ -100,7 +103,7 @@ pub enum SortOrder {
 }
 
 /// メモの作成・更新日時に使う時計
-pub type Clock = Arc<dyn Fn() -> DateTime<FixedOffset> + Send + Sync>;
+pub type Clock = Arc<dyn Fn() -> ZonedDateTime + Send + Sync>;
 
 pub struct TagbaseMemo {
     root: PathBuf,
@@ -159,15 +162,15 @@ impl TagbaseMemo {
         Ok(Self {
             root,
             settings,
-            clock: Arc::new(|| Local::now().fixed_offset()),
+            clock: Arc::new(|| {
+                let now = ZonedDateTime::now();
+                now.with_time_zone(now.offset().to_time_zone())
+            }),
         })
     }
 
     /// 作成・更新日時に使う時計を差し替える。テストで日時を固定するときに使う。
-    pub fn with_clock(
-        mut self,
-        clock: impl Fn() -> DateTime<FixedOffset> + Send + Sync + 'static,
-    ) -> Self {
+    pub fn with_clock(mut self, clock: impl Fn() -> ZonedDateTime + Send + Sync + 'static) -> Self {
         self.clock = Arc::new(clock);
         self
     }
@@ -186,10 +189,10 @@ impl TagbaseMemo {
         let directory = self
             .root
             .join("memos")
-            .join(now.format("%Y-%m").to_string());
+            .join(now.strftime("%Y-%m").to_string());
         io_at(&directory, fs::create_dir_all(&directory))?;
         reject_symlink(&directory)?;
-        let prefix = format!("{}-", now.format("%Y-%m-%d"));
+        let prefix = format!("{}-", now.strftime("%Y-%m-%d"));
         let mut sequence = 0_u64;
         for entry in io_at(&directory, fs::read_dir(&directory))? {
             let entry = io_at(&directory, entry)?;
@@ -213,8 +216,8 @@ impl TagbaseMemo {
                     .strip_prefix(&self.root)
                     .expect("path belongs to repository")
                     .to_owned(),
-                created_at: now,
-                updated_at: now,
+                created_at: now.clone(),
+                updated_at: now.clone(),
                 content: MemoContent {
                     tags: vec![self.settings.default_tag.clone()],
                     ..MemoContent::default()
@@ -425,8 +428,8 @@ fn staged_file(path: &Path, text: &str) -> Result<NamedTempFile> {
 
 fn encode(memo: &Memo, path: &Path) -> Result<String> {
     let metadata = Metadata {
-        created_at: memo.created_at,
-        updated_at: memo.updated_at,
+        created_at: memo.created_at.clone(),
+        updated_at: memo.updated_at.clone(),
         content: memo.content.clone(),
     };
     let yaml = serde_yaml_ng::to_string(&metadata).map_err(|error| Error::Format {

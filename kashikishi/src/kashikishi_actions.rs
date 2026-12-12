@@ -1,4 +1,4 @@
-use chrono::Days;
+use jiff::ZonedDateTime;
 use stroke_parser::Action;
 use ui_support::ui::{FileChooser, SelectBox, SelectOption, TextInput};
 use ui_support::ui_context::UiContext;
@@ -41,18 +41,19 @@ pub(crate) fn command_palette_select(context: &UiContext, narrow: Option<String>
 }
 
 pub(crate) fn insert_date_select(context: &UiContext) -> SelectBox {
-    let now = chrono::Local::now();
-    let today_date = now.format("%Y/%m/%d").to_string();
-    let today_datetime = now.format("%Y/%m/%d %H:%M:%S").to_string();
-    let yesterday_date = now
-        .checked_sub_days(Days::new(1))
-        .unwrap()
-        .format("%Y/%m/%d")
+    let now = ZonedDateTime::now();
+    let today = now.date();
+    let today_date = today.strftime("%Y/%m/%d").to_string();
+    let today_datetime = now.strftime("%Y/%m/%d %H:%M:%S").to_string();
+    let yesterday_date = today
+        .yesterday()
+        .expect("current date has a previous day")
+        .strftime("%Y/%m/%d")
         .to_string();
-    let tomorrow_date = now
-        .checked_add_days(Days::new(1))
-        .unwrap()
-        .format("%Y/%m/%d")
+    let tomorrow_date = today
+        .tomorrow()
+        .expect("current date has a next day")
+        .strftime("%Y/%m/%d")
         .to_string();
 
     let options = vec![

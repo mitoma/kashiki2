@@ -43,6 +43,7 @@ repository.delete_memo(&memo.id)?;
 - メモは `memos/YYYY-MM/YYYY-MM-DD-NNN.md` に保存します。連番は既存の最大値の次から
   最低3桁で採番し、1000以降も使用できます。既存ファイルは上書きしません。
 - `Memo` は相対パスの `id`、`created_at`、`updated_at`、`content` を持ちます。
+  日時の型と `with_clock` に渡す時計の戻り値は `jiff::ZonedDateTime` です。
   `MemoContent` の `title`、`tags`、`text` が編集対象です。
   更新クロージャには内容だけを渡し、ID と日時はライブラリで管理します。
 - `get_memo` は指定 ID のメモを直接取得します。非表示タグを持つメモも取得可能です。
@@ -59,7 +60,8 @@ repository.delete_memo(&memo.id)?;
   親ディレクトリ参照、絶対パス、保管庫内のシンボリックリンクは拒否します。
 
 front matter の必須項目は `created_at`、`updated_at`、`tags` です。
-日時は UTC オフセット付き RFC 3339 形式、無題は `title` の省略、タグなしは `tags: []` で表します。
+日時は UTC オフセット付き RFC 3339 形式で、タイムゾーン名は書き込みません。既存のメモファイルはそのまま読み込めます。
+無題は `title` の省略、タグなしは `tags: []` で表します。
 LF / CRLF を読み込み、保存時は front matter を LF で再生成します。
 閉じ区切り直後の空行を1行だけ front matter と本文の区切りとして扱い、それ以降は本文として保持します。
 

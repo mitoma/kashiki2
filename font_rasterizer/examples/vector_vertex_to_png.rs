@@ -1,9 +1,9 @@
-use chrono::Local;
 use font_rasterizer::{
     VectorVertexBuilder,
     rasterizer_renderrer::OutlineFillRule,
     vector_vertex_png_renderer::{VectorVertexPngRendererOptions, render_vector_vertex_to_png},
 };
+use jiff::ZonedDateTime;
 use serde::Deserialize;
 use std::fs;
 use std::io;
@@ -103,7 +103,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     loop {
         let result_dir_name = format!(
             "target/test_results_{}",
-            Local::now().format("%Y%m%d_%H%M%S")
+            ZonedDateTime::now().strftime("%Y%m%d_%H%M%S")
         );
 
         let cases_dir = Path::new("font_rasterizer/examples/cases");

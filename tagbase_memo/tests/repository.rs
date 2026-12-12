@@ -1,6 +1,6 @@
 use std::{fs, path::Path};
 
-use chrono::{DateTime, Local};
+use jiff::{ZonedDateTime, civil::date, tz};
 use tagbase_memo::{Error, Memo, Settings, SortOrder, TagbaseMemo};
 use tempfile::{TempDir, tempdir};
 
@@ -49,30 +49,41 @@ fn initializes_and_reopens_repository_without_touching_user_state() {
 #[test]
 fn injected_clock_fixes_timestamps_and_ids() {
     let directory = tempdir().unwrap();
-    let fixed = DateTime::parse_from_rfc3339("2026-01-01T09:00:00+09:00").unwrap();
+    let fixed = date(2026, 1, 1)
+        .at(0, 30, 0, 120_000_000)
+        .to_zoned_datetime(tz::offset(9).to_time_zone())
+        .unwrap();
+    let expected = fixed.clone();
     let repository = TagbaseMemo::new(directory.path())
         .unwrap()
-        .with_clock(move || fixed);
+        .with_clock(move || fixed.clone());
     let memo = repository.create_memo().unwrap();
-    assert_eq!(memo.created_at, fixed);
-    assert_eq!(memo.updated_at, fixed);
+    assert_eq!(memo.created_at, expected);
+    assert_eq!(memo.updated_at, expected);
     assert_eq!(memo.id, Path::new("memos/2026-01/2026-01-01-001.md"));
+    let saved = fs::read_to_string(repository.root().join(&memo.id)).unwrap();
+    assert!(saved.contains("created_at: 2026-01-01T00:30:00.120+09:00\n"));
+    assert!(saved.contains("updated_at: 2026-01-01T00:30:00.120+09:00\n"));
+    let read = repository.get_memo(&memo.id).unwrap();
+    assert_eq!(read.created_at.offset(), expected.offset());
+    assert_eq!(read.updated_at.offset(), expected.offset());
+    assert_eq!(read, memo);
 }
 
 #[test]
 fn creates_local_date_files_with_immutable_metadata() {
     let (_directory, repository) = repository();
-    let before = Local::now().fixed_offset();
+    let before = ZonedDateTime::now();
     let first = repository.create_memo().unwrap();
-    let after = Local::now().fixed_offset();
+    let after = ZonedDateTime::now();
     assert!(before <= first.created_at && first.created_at <= after);
     assert_eq!(first.created_at, first.updated_at);
     assert_eq!(first.content.title, None);
     assert_eq!(first.content.text, "");
     assert_eq!(first.content.tags, ["scratch"]);
     let expected = Path::new("memos")
-        .join(first.created_at.format("%Y-%m").to_string())
-        .join(format!("{}-001.md", first.created_at.format("%Y-%m-%d")));
+        .join(first.created_at.strftime("%Y-%m").to_string())
+        .join(format!("{}-001.md", first.created_at.strftime("%Y-%m-%d")));
     assert_eq!(first.id, expected);
     let path = repository.root().join(&first.id);
     let original = fs::read(&path).unwrap();
@@ -114,7 +125,7 @@ fn allocation_uses_maximum_sequence_and_does_not_overwrite_existing_files() {
     let (_directory, repository) = repository();
     let first = repository.create_memo().unwrap();
     let parent = repository.root().join(first.id.parent().unwrap());
-    let date = first.created_at.format("%Y-%m-%d");
+    let date = first.created_at.strftime("%Y-%m-%d");
     let existing = parent.join(format!("{date}-999.md"));
     let bytes = fs::read(repository.root().join(&first.id)).unwrap();
     fs::write(&existing, &bytes).unwrap();
@@ -395,6 +406,7 @@ fn malformed_front_matter_reports_file_path_instead_of_skipping_it() {
         "---\ncreated_at: nope\n",
         "---\ncreated_at: nope\nupdated_at: nope\ntags: []\n---\n",
         "---\ncreated_at: 2026-01-01T00:00:00Z\n---\n",
+        "---\ncreated_at: 2026-01-01T00:00:00\nupdated_at: 2026-01-01T00:00:00Z\ntags: []\n---\n",
     ] {
         fs::write(&path, invalid).unwrap();
         match repository.list_memos().unwrap_err() {
@@ -426,15 +438,19 @@ fn malformed_settings_are_not_overwritten() {
 fn crlf_front_matter_and_body_separator_are_supported_without_trimming_body() {
     let (_directory, repository) = repository();
     let id = Path::new("memos").join("crlf.md");
-    fs::write(repository.root().join(&id),
-        "---\r\ncreated_at: 2026-01-01T00:00:00+09:00\r\nupdated_at: 2026-01-01T00:00:00+09:00\r\ntags: []\r\n---\r\n\r\n\r\nbody\r\n\r\n"
-    ).unwrap();
+    let path = repository.root().join(&id);
+    fs::write(
+        &path,
+        "---\r\ncreated_at: 2026-01-01T00:00:00.123400Z\r\nupdated_at: 2026-01-01T09:00:00.123400+09:00\r\ntags: []\r\n---\r\n\r\n\r\nbody\r\n\r\n",
+    )
+    .unwrap();
     let memo = repository.get_memo(&id).unwrap();
     assert_eq!(memo.content.text, "\r\nbody\r\n\r\n");
     assert_eq!(
-        memo.created_at,
-        DateTime::parse_from_rfc3339("2026-01-01T00:00:00+09:00").unwrap()
+        memo.created_at.timestamp(),
+        "2026-01-01T00:00:00.123400Z".parse().unwrap()
     );
+    assert_eq!(memo.updated_at.offset(), tz::offset(9));
     let updated = repository
         .update_memo(&id, |content| content.title = Some("title".to_owned()))
         .unwrap();
@@ -442,6 +458,8 @@ fn crlf_front_matter_and_body_separator_are_supported_without_trimming_body() {
         repository.get_memo(&id).unwrap().content.text,
         updated.content.text
     );
+    let saved = fs::read_to_string(path).unwrap();
+    assert!(saved.contains("created_at: 2026-01-01T00:00:00.123400Z\n"));
 }
 
 #[test]
