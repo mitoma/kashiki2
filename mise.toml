@@ -64,6 +64,11 @@ description = "Run the kashikishi"
 run = "{{vars.cargo}} run --bin kashikishi"
 env = { RUST_LOG = "info" }
 
+[tasks.build-kashikishi-measure]
+description = "Build release version of the kashikishi and measure timings"
+run = "{{vars.cargo}} clean && {{vars.cargo}} build --bin kashikishi --release --timings"
+env = { RUST_LOG = "info" }
+
 [tasks.kashikishi]
 description = "Run the kashikishi"
 run = "{{vars.cargo}} run --bin kashikishi --release"
