@@ -20,7 +20,7 @@ resolver = "2"
 [workspace.dependencies]
 git2 = { version = "0.21.0", default-features = false }
 thiserror = "2.0.21"
-wgpu = "30.0.2"
+wgpu = "31.0.1"
 # fork元は winit = "0.31.x" ブランチ。いくつかのパッチを当てたものを使っている。
 # patch-1
 #   wasm で ime support が十分でないのでパッチを当てている。
@@ -29,11 +29,11 @@ wgpu = "30.0.2"
 #   
 #   https://github.com/rust-windowing/winit/issues/4424
 winit = { git = "https://github.com/mitoma/winit", branch = "v0.31.x-fork-for-kashikishi" }
-serde = { version = "1.0.229", features = ["derive"] }
-serde_derive = "1.0.229"
-serde_json = "1.0.154"
+serde = { version = "1.0.230", features = ["derive"] }
+serde_derive = "1.0.230"
+serde_json = "1.0.157"
 toml = "1.2.3"
-env_logger = "0.11.12"
+env_logger = "0.11.13"
 log = "0.4.35"
 pollster = "1.0.3"
 image = "0.25.10"
@@ -44,7 +44,7 @@ web-time = { version = "1.1.0" }
 glam = "0.34.3"
 bytemuck = { version = "1.25.2", features = ["derive"] }
 bitflags = "2.13.2"
-rand = "0.10.4"
+rand = "0.10.5"
 cfg-if = "1.0.5"
 arboard = "3.7.0"
 dirs = "7.0.0"
@@ -53,14 +53,14 @@ futures = "0.3.34"
 # 複数のクレートで使用される依存関係
 unicode-width = "0.2.3"
 cached = "4.2.0"
-usvg = { version = "0.50.0", default-features = false }
+usvg = { version = "0.51.0", default-features = false }
 console_error_panic_hook = "0.1.7"
 console_log = "1.1.0"
 wasm-bindgen = "0.2.130"
 wasm-bindgen-futures = "0.4.80"
 web-sys = "0.3.107"
 js-sys = "0.3.107"
-getrandom = "0.4.3"
+getrandom = "0.4.4"
 hidapi = "2.6.7"
 vqf-rs = "0.3.0"
 tiny-skia-path = "0.12.0"
@@ -68,7 +68,7 @@ tiny-skia = "0.12.0"
 indoc = "2.0.8"
 similar = "3.2.1"
 serde-jsonlines = "0.7.0"
-chrono = "0.4.45"
+chrono = "0.4.46"
 clap = "4.6.10"
 arborium = { git = "https://github.com/mitoma/arborium", branch = "support_markdown_inline_dist", default-features = false, features = [
     "lang-markdown",
@@ -80,7 +80,7 @@ arborium = { git = "https://github.com/mitoma/arborium", branch = "support_markd
     "lang-bash",
     "lang-toml",
 ] }
-html-to-markdown-rs = "3.24.0"
+html-to-markdown-rs = "4.0.3"
 
 redb = "5.0.1"
 rayon = "1.12.0"
@@ -88,7 +88,7 @@ apng = { git = "https://github.com/mitoma/apng", branch = "master" }
 winresource = "0.1.34"
 
 # windows crate の依存。windows_hello の実験用コードにしか使われていない。
-windows-bindgen = "0.101.0"
+windows-bindgen = "0.103.1"
 windows-core = "0.101.0"
 windows-future = "0.101.0"
 windows-link = "0.101.0"
