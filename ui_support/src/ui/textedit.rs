@@ -301,7 +301,7 @@ impl Model for TextEdit {
         if self.text_updated {
             self.highlight();
         }
-        self.calc_instance_positions(context.char_width_calcurator());
+        self.calc_instance_positions();
         self.char_states.instances.update(device, queue);
         self.caret_states.instances.update(device, queue);
         if let Some(state) = self.border_states.as_mut() {
@@ -1077,7 +1077,7 @@ impl TextEdit {
 
     // 文字と caret の GPU で描画すべき位置やモーションを計算する
     #[inline]
-    fn calc_instance_positions(&mut self, char_width_calcurator: &CharWidthCalculator) {
+    fn calc_instance_positions(&mut self) {
         let bound_in_animation = self.bound.in_animation();
         let position_in_animation = self.position.in_animation();
         let rotataion_in_animation = self.rotation.in_animation();
@@ -1093,12 +1093,8 @@ impl TextEdit {
             .update_instances(update_environment, &model_attributes, &self.config);
 
         // update chars
-        self.char_states.update_instances(
-            update_environment,
-            &model_attributes,
-            char_width_calcurator,
-            &self.config,
-        );
+        self.char_states
+            .update_instances(update_environment, &model_attributes);
 
         // update border
         if let Some(state) = self.border_states.as_mut() {

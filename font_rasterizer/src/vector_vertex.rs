@@ -595,6 +595,21 @@ impl QuadraticCurve {
 }
 
 impl VectorVertex {
+    /// グリフの中心を軸に時計回りへ 90 度回転した頂点を返す（Z 軸まわりに -90 度）。
+    pub(crate) fn rotated_clockwise(&self) -> Self {
+        Self {
+            vertex: self
+                .vertex
+                .iter()
+                .map(|vertex| Vertex {
+                    position: [vertex.position[1], -vertex.position[0]],
+                    ..*vertex
+                })
+                .collect(),
+            index: self.index.clone(),
+        }
+    }
+
     pub fn curves(&self) -> Vec<QuadraticCurve> {
         self.index
             .as_chunks::<3>()

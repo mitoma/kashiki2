@@ -180,6 +180,10 @@ impl FontVertexConverter {
             cache.set_many(missing.into_iter().filter_map(|i| result[i].as_ref().ok()));
         }
         result
+            .into_iter()
+            .zip(chars)
+            .map(|(glyph, &(_, width))| glyph.map(|g| g.rotate_vertical_if_narrow(width)))
+            .collect()
     }
 
     fn convert_inner(&self, c: char, width: CharWidth) -> Result<GlyphVertex, FontRasterizerError> {
@@ -204,13 +208,32 @@ impl FontVertexConverter {
     }
 }
 
+impl GlyphVertex {
+    /// 縦書きで横倒しにする文字幅なら、縦書き用の頂点を回転済みのものに置き換える。
+    /// インスタンス側で回転すると、シェーダーのモーションがグリフの局所座標で
+    /// かかるため、他の文字とモーションの向きが揃わなくなる。
+    /// キャッシュは文字単位なので、文字幅に依存するこの変換はキャッシュの外で行う。
+    fn rotate_vertical_if_narrow(mut self, width: CharWidth) -> Self {
+        let rotate = match width {
+            CharWidth::Regular => true,
+            CharWidth::Wide => false,
+            CharWidth::Proportional(width) => width < 1.0,
+        };
+        if rotate {
+            let upright = self.v_vertex.as_ref().unwrap_or(&self.h_vertex);
+            self.v_vertex = Some(upright.rotated_clockwise());
+        }
+        self
+    }
+}
+
 struct CharGlyphIds {
     horizontal_glyph_id: GlyphId,
     vertical_glyph_id: Option<GlyphId>,
 }
 
 /// FontVertexConverter の動作確認用に、指定した文字のグリフを VectorVertex に変換する。
-/// 横書き用の頂点と、縦書きで異なるグリフが使われる場合はその頂点を返す。
+/// 横書き用の頂点と、縦書き用の頂点（縦書き用グリフ、または横倒しにする文字の回転済みグリフ）を返す。
 pub fn convert_char_to_vector_vertices(
     fonts: Arc<Vec<FontData>>,
     ascii_override_font: Option<FontData>,
@@ -359,13 +382,8 @@ mod test {
 
         let converter = new_converter();
         let started = Instant::now();
-        // 幅は配置だけに影響し、輪郭は共通。
-        let wide = chars
-            .iter()
-            .map(|&(c, _)| (c, CharWidth::Wide))
-            .collect::<Vec<_>>();
         let warm = converter
-            .convert_chars(&wide)
+            .convert_chars(&chars)
             .into_iter()
             .collect::<Result<Vec<_>, _>>()
             .unwrap();
@@ -389,6 +407,57 @@ mod test {
         let mixed = converter.convert_chars(&[('A', CharWidth::Regular), ('新', CharWidth::Wide)]);
         assert!(mixed.iter().all(Result::is_ok));
         assert!(converter.shaping_fonts[0].get().is_some());
+    }
+
+    #[test]
+    fn narrow_chars_get_rotated_vertical_glyph() {
+        use crate::char_width_calcurator::CharWidth;
+
+        let font = FontCollector::default()
+            .convert_font(FONT_DATA.to_vec(), None)
+            .unwrap();
+        let converter = FontVertexConverter::new(Arc::new(vec![font]), None);
+        let rotated = |c: char| {
+            let glyph = converter.convert(c, CharWidth::Regular).unwrap();
+            let expected = glyph
+                .h_vertex
+                .curves()
+                .into_iter()
+                .map(|curve| curve.points().map(|[x, y]| [y, -x]))
+                .collect::<Vec<_>>();
+            let actual = glyph
+                .v_vertex
+                .unwrap()
+                .curves()
+                .into_iter()
+                .map(|curve| curve.points())
+                .collect::<Vec<_>>();
+            (expected, actual)
+        };
+        let (expected, actual) = rotated('A');
+        assert_eq!(expected, actual);
+
+        assert!(
+            converter
+                .convert('A', CharWidth::Wide)
+                .unwrap()
+                .v_vertex
+                .is_none()
+        );
+        assert!(
+            converter
+                .convert('A', CharWidth::Proportional(1.0))
+                .unwrap()
+                .v_vertex
+                .is_none()
+        );
+        assert!(
+            converter
+                .convert('A', CharWidth::Proportional(0.5))
+                .unwrap()
+                .v_vertex
+                .is_some()
+        );
     }
 
     #[test]

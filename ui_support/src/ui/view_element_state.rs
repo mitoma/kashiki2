@@ -10,7 +10,6 @@ use web_time::Duration;
 use wgpu::Device;
 
 use font_rasterizer::{
-    char_width_calcurator::{CharWidth, CharWidthCalculator},
     color_theme::{ColorTheme, ThemedColor},
     glyph_vertex_buffer::Direction,
     motion::MotionFlags,
@@ -509,8 +508,6 @@ impl CharStates {
         &mut self,
         update_environment: bool,
         model_attribuetes: &ModelAttributes,
-        char_width_calcurator: &CharWidthCalculator,
-        text_context: &TextContext,
     ) {
         // update chars
         if update_environment || self.chars_need_scan {
@@ -523,8 +520,7 @@ impl CharStates {
                     animating = true;
                 }
                 if let Some(instance) = self.instances.get_mut(&(*c).into()) {
-                    let char_rotation = calc_rotation(c.c, text_context, char_width_calcurator);
-                    update_instance(instance, i, model_attribuetes, char_rotation);
+                    update_instance(instance, i, model_attribuetes, None);
                 }
             }
             // 全ての文字のアニメーションが終わった(最後の一回の判定も済んだ)ら、次に状態が変わるまで走査しない
@@ -538,8 +534,7 @@ impl CharStates {
                 continue;
             }
             if let Some(instance) = self.instances.get_mut_retired(c.c, id) {
-                let char_rotation = calc_rotation(c.c, text_context, char_width_calcurator);
-                update_instance(instance, i, model_attribuetes, char_rotation);
+                update_instance(instance, i, model_attribuetes, None);
             }
         }
 
@@ -549,8 +544,7 @@ impl CharStates {
                 continue;
             }
             if let Some(instance) = self.instances.get_mut_preedit(&(*c).into()) {
-                let char_rotation = calc_rotation(c.c, text_context, char_width_calcurator);
-                update_instance(instance, i, model_attribuetes, char_rotation);
+                update_instance(instance, i, model_attribuetes, None);
             }
         }
     }
@@ -990,8 +984,8 @@ fn update_instance(
     instance.position = new_position;
 
     // set rotation
-    // 縦書きの場合は char_rotation が必要なのでここで回転する
-    // TODO: rotation を変更したときに vertex shader での motion も考慮する必要がある
+    // 縦書きのキャレットは char_rotation で回転する。
+    // 文字は回転済みの縦書き用グリフを使うので、ここでは回転しない
     instance.rotation = match char_rotation {
         Some(r) => model_attribuetes.rotation * r,
         None => model_attribuetes.rotation,
@@ -1004,28 +998,6 @@ fn caret_rotation(text_context: &TextContext) -> Option<Quat> {
     match text_context.direction {
         Direction::Horizontal => None,
         Direction::Vertical => Some(Quat::from_axis_angle(Vec3::Z, -90.0f32.to_radians())),
-    }
-}
-
-#[inline]
-fn calc_rotation(
-    c: char,
-    text_context: &TextContext,
-    char_width_calcurator: &CharWidthCalculator,
-) -> Option<Quat> {
-    match text_context.direction {
-        Direction::Horizontal => None,
-        Direction::Vertical => {
-            let width = char_width_calcurator.get_width(c);
-            match width {
-                CharWidth::Regular => Some(Quat::from_axis_angle(Vec3::Z, -90.0f32.to_radians())),
-                CharWidth::Wide => None,
-                CharWidth::Proportional(width) if width < 1.0 => {
-                    Some(Quat::from_axis_angle(Vec3::Z, -90.0f32.to_radians()))
-                }
-                CharWidth::Proportional(_) => None,
-            }
-        }
     }
 }
 
