@@ -105,6 +105,7 @@ impl ActionProcessor for EditPaste {
     ) -> InputResult {
         cfg_if::cfg_if! {
             if #[cfg(target_arch = "wasm32")] {
+                let _ = context;
                 let clipboard = CLIPBOARD_FOR_WASM.lock().unwrap();
                 let text = clipboard.clone();
                 world.editor_operation(&EditorOperation::InsertString(text));
@@ -140,6 +141,7 @@ impl ActionProcessor for EditPasteRichText {
     ) -> InputResult {
         cfg_if::cfg_if! {
             if #[cfg(target_arch = "wasm32")] {
+                let _ = context;
                 let clipboard = CLIPBOARD_FOR_WASM.lock().unwrap();
                 let text = clipboard.clone();
                 world.editor_operation(&EditorOperation::InsertString(text));

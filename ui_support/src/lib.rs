@@ -60,15 +60,15 @@ use winit::{
     window::{ImeCapabilities, ImeEnableRequest, ImeRequestData, Window, WindowAttributes},
 };
 
+#[cfg(target_arch = "wasm32")]
+type InitializedState = (RenderState, WindowSize, Flags);
+
 struct App {
     support: Option<SimpleStateSupport>,
     window: Option<Arc<Box<dyn Window>>>,
     attributes: Option<AppAttributes>,
     #[cfg(target_arch = "wasm32")]
-    state_sender_receiver: (
-        Sender<(RenderState, WindowSize, Flags)>,
-        Receiver<(RenderState, WindowSize, Flags)>,
-    ),
+    state_sender_receiver: (Sender<InitializedState>, Receiver<InitializedState>),
 }
 
 struct AppAttributes {

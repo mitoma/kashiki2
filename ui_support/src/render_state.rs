@@ -550,6 +550,9 @@ impl RenderState {
         } = GpuDevice::request_initial(&render_target_request, performance_mode)
             .await
             .expect("failed to initialize GPU");
+        // wasm では GPU 復旧を行わないため instance を保持しない
+        #[cfg(target_arch = "wasm32")]
+        let _ = instance;
 
         let render_target = match render_target_request {
             RenderTargetRequest::Window { .. } => {

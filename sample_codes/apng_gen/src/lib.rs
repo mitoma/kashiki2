@@ -38,6 +38,7 @@ pub async fn start() {
 
 #[cfg_attr(target_arch = "wasm32", wasm_bindgen)]
 #[cfg(target_arch = "wasm32")]
+#[allow(clippy::too_many_arguments)]
 pub async fn run_wasm(
     target_string: &str,
     window_size: &str,

@@ -1,5 +1,7 @@
 use web_time::{Duration, Instant};
 
+// wasm ではブラウザがフレームレートを制御するため idle_time を使わない
+#[cfg_attr(target_arch = "wasm32", allow(dead_code))]
 pub(super) struct RenderRateAdjuster {
     has_focus: bool,
     last_render_time: Instant,
@@ -25,6 +27,7 @@ impl RenderRateAdjuster {
         self.has_focus = focused;
     }
 
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
     pub(super) fn idle_time(&mut self) -> Option<Duration> {
         let target_frame_duration = if self.has_focus {
             self.focused_target_frame_duration

@@ -153,36 +153,48 @@ impl FontVertexConverter {
         &self,
         chars: &[(char, CharWidth)],
     ) -> Vec<Result<GlyphVertex, FontRasterizerError>> {
-        #[cfg(all(feature = "cache", not(target_arch = "wasm32")))]
-        let cached = self.cache.as_ref().map(|cache| cache.get_many(chars));
-        #[cfg(not(all(feature = "cache", not(target_arch = "wasm32"))))]
-        let cached: Option<Vec<Option<GlyphVertex>>> = None;
-        let cached = cached.unwrap_or_else(|| chars.iter().map(|_| None).collect());
-        #[cfg(all(feature = "cache", not(target_arch = "wasm32")))]
-        let mut missing = Vec::new();
-        let result = chars
-            .iter()
-            .zip(cached)
-            .enumerate()
-            .map(|(i, (&(c, width), cached))| {
-                if let Some(glyph) = cached {
-                    return Ok(glyph);
-                }
-                #[cfg(not(all(feature = "cache", not(target_arch = "wasm32"))))]
-                let _ = i;
-                #[cfg(all(feature = "cache", not(target_arch = "wasm32")))]
-                missing.push(i);
-                self.convert_inner(c, width)
-            })
-            .collect::<Vec<_>>();
-        #[cfg(all(feature = "cache", not(target_arch = "wasm32")))]
-        if let Some(cache) = &self.cache {
-            cache.set_many(missing.into_iter().filter_map(|i| result[i].as_ref().ok()));
+        cfg_if::cfg_if! {
+            if #[cfg(all(feature = "cache", not(target_arch = "wasm32")))] {
+                let result = match &self.cache {
+                    Some(cache) => {
+                        let mut missing = Vec::new();
+                        let result = cache
+                            .get_many(chars)
+                            .into_iter()
+                            .zip(chars)
+                            .enumerate()
+                            .map(|(i, (cached, &(c, width)))| {
+                                cached.map(Ok).unwrap_or_else(|| {
+                                    missing.push(i);
+                                    self.convert_inner(c, width)
+                                })
+                            })
+                            .collect::<Vec<_>>();
+                        cache.set_many(
+                            missing.into_iter().filter_map(|i| result[i].as_ref().ok()),
+                        );
+                        result
+                    }
+                    None => self.convert_chars_uncached(chars),
+                };
+            } else {
+                let result = self.convert_chars_uncached(chars);
+            }
         }
         result
             .into_iter()
             .zip(chars)
             .map(|(glyph, &(_, width))| glyph.map(|g| g.rotate_vertical_if_narrow(width)))
+            .collect()
+    }
+
+    fn convert_chars_uncached(
+        &self,
+        chars: &[(char, CharWidth)],
+    ) -> Vec<Result<GlyphVertex, FontRasterizerError>> {
+        chars
+            .iter()
+            .map(|&(c, width)| self.convert_inner(c, width))
             .collect()
     }
 
