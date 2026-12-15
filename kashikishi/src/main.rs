@@ -11,6 +11,8 @@ mod paths;
 mod rokid_max_ext;
 #[cfg(not(target_arch = "wasm32"))]
 mod scenario_test;
+#[cfg(not(target_arch = "wasm32"))]
+mod single_instance;
 mod snapshot_text;
 mod system_info_card;
 mod world;
@@ -71,10 +73,29 @@ pub fn main() -> std::process::ExitCode {
     //std::env::set_var("RUST_LOG", "font_rasterizer::layout_engine=info");
     //std::env::set_var("RUST_LOG", "ui_support::action::system=debug");
     //std::env::set_var("FONT_RASTERIZER_DEBUG", "debug");
+    let args = Args::parse();
+    // 起動中の炊紙のログをローテートしないよう、ロガーの初期化より前に判定する。
+    // test サブコマンドは一時ディレクトリで動くため対象外。
+    #[cfg(not(target_arch = "wasm32"))]
+    let (_instance_lock, instance_lock_error) = if matches!(args.command, Some(Command::Test(_))) {
+        (None, None)
+    } else {
+        match single_instance::acquire() {
+            Ok(lock) => (Some(lock), None),
+            Err(err @ single_instance::SingleInstanceError::AlreadyRunning { .. }) => {
+                eprintln!("{err}");
+                return std::process::ExitCode::SUCCESS;
+            }
+            Err(err) => (None, Some(err)),
+        }
+    };
     if let Err(err) = init_rotating_file_logger() {
         eprintln!("failed to initialize file logger: {err}");
     }
-    let args = Args::parse();
+    #[cfg(not(target_arch = "wasm32"))]
+    if let Some(err) = instance_lock_error {
+        log::warn!("{err}; starting without the single-instance check");
+    }
     #[cfg(not(target_arch = "wasm32"))]
     if let Some(Command::Test(test_args)) = args.command.clone() {
         warn_ignored_options_for_test(&args);
