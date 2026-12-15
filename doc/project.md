@@ -142,6 +142,7 @@ Windows では `cargo test -p ui_support lost_device_recovers_without_resetting_
 ### kashikishi（メインアプリケーション）
 - **パス**: `kashikishi/`
 - **役割**: メインの実行ファイルとなるアプリケーション
+- **対応 OS**: Windows、macOS、Linux。`wasm32` は対象外（ワークスペース内の Web 向けサンプルは別）。
 - **依存関係**: 他の全てのクレートを統合し、最終的なテキストエディタを提供
 - **メモモード**: 開始画面から従来の `CategorizedMemosWorld` と `TagbaseMemosWorld` を選択可能。タグメモは `~/kashikishi-docs` を保管庫として使用する。
 

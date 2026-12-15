@@ -9,9 +9,7 @@ mod local_datetime_format;
 mod memos;
 mod paths;
 mod rokid_max_ext;
-#[cfg(not(target_arch = "wasm32"))]
 mod scenario_test;
-#[cfg(not(target_arch = "wasm32"))]
 mod single_instance;
 mod snapshot_text;
 mod system_info_card;
@@ -76,7 +74,6 @@ pub fn main() -> std::process::ExitCode {
     let args = Args::parse();
     // 起動中の炊紙のログをローテートしないよう、ロガーの初期化より前に判定する。
     // test サブコマンドは一時ディレクトリで動くため対象外。
-    #[cfg(not(target_arch = "wasm32"))]
     let (_instance_lock, instance_lock_error) = if matches!(args.command, Some(Command::Test(_))) {
         (None, None)
     } else {
@@ -92,11 +89,9 @@ pub fn main() -> std::process::ExitCode {
     if let Err(err) = init_rotating_file_logger() {
         eprintln!("failed to initialize file logger: {err}");
     }
-    #[cfg(not(target_arch = "wasm32"))]
     if let Some(err) = instance_lock_error {
         log::warn!("{err}; starting without the single-instance check");
     }
-    #[cfg(not(target_arch = "wasm32"))]
     if let Some(Command::Test(test_args)) = args.command.clone() {
         warn_ignored_options_for_test(&args);
         return scenario_test::run_test(*test_args);
@@ -106,7 +101,6 @@ pub fn main() -> std::process::ExitCode {
 }
 
 /// test サブコマンドでは環境を固定するため、通常起動用のオプションは使わない
-#[cfg(not(target_arch = "wasm32"))]
 fn warn_ignored_options_for_test(args: &Args) {
     let defaults = Args::parse_from(["kashikishi"]);
     if args.performance_mode
@@ -204,7 +198,6 @@ pub enum Command {
         path: PathBuf,
     },
     /// replay a scenario without a window and save snapshots (for E2E tests)
-    #[cfg(not(target_arch = "wasm32"))]
     Test(Box<scenario_test::TestArgs>),
 }
 
@@ -237,10 +230,8 @@ impl ActionProcessor for SystemCommandPalette {
     }
 }
 
-#[cfg_attr(target_arch = "wasm32", wasm_bindgen(start))]
 pub async fn run(args: Args) {
     // clear glyph cache if requested
-    #[cfg(not(target_arch = "wasm32"))]
     if args.clear_glyph_cache {
         font_rasterizer::clear_glyph_cache();
     }
@@ -259,7 +250,6 @@ pub async fn run(args: Args) {
         let mut font_collector = FontCollector::default();
         if !args.use_embedded_font {
             font_collector.add_system_fonts();
-            #[cfg(not(target_arch = "wasm32"))]
             if let Some(cache_dir) = dirs::cache_dir() {
                 font_collector
                     .set_name_cache_file(cache_dir.join("kashikishi").join("font_names.json"));
