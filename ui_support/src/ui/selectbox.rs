@@ -240,20 +240,17 @@ impl SelectBox {
 
     fn narrowd_options(&self) -> Vec<(usize, &SelectOption)> {
         let text = self.search_text_edit().to_string();
-        let search_keywords = text.split_whitespace().collect::<Vec<_>>();
+        let search_keywords = text
+            .split_whitespace()
+            .map(str::to_lowercase)
+            .collect::<Vec<_>>();
         if search_keywords.is_empty() {
             return self.options.iter().enumerate().collect::<Vec<_>>();
         }
         self.options
             .iter()
             .enumerate()
-            .filter(|(_, op)| {
-                if self.show_action_name {
-                    op.contains_all(&search_keywords)
-                } else {
-                    op.contains_all_for_short(&search_keywords)
-                }
-            })
+            .filter(|(_, op)| op.contains_all_normalized(&search_keywords, self.show_action_name))
             .collect::<Vec<_>>()
     }
 
@@ -1035,6 +1032,33 @@ mod tests {
         assert!(!model.pointer_hover(&query(0.0, 0.0)));
         assert!(model.click_target(&query(0.0, 0.0)).is_none());
         assert!(receiver.try_recv().is_err());
+    }
+
+    #[test]
+    fn filters_options_by_additional_search_text() {
+        let (mut model, _) = select_box(2);
+        model.options = vec![
+            SelectOption::new(
+                "first title".to_owned(),
+                Action::new_command("test", "first"),
+            )
+            .with_search_text("unique phrase in the body"),
+            SelectOption::new(
+                "second title".to_owned(),
+                Action::new_command("test", "second"),
+            )
+            .with_search_text("different body"),
+        ];
+        model
+            .search_text_edit_mut()
+            .editor_operation(&EditorOperation::InsertString("UNIQUE".to_owned()));
+
+        let filtered = model.narrowd_options();
+        assert_eq!(
+            filtered.iter().map(|(index, _)| *index).collect::<Vec<_>>(),
+            vec![0]
+        );
+        assert_eq!(filtered[0].1.option_string_short(), "first title");
     }
 
     #[test]

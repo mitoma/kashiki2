@@ -457,11 +457,12 @@ impl TagbaseMemosWorld {
         let options: Vec<SelectOption> =
             open_memo_options(&self.memos, &texts, self.focused_memo_index(), &stored)
                 .into_iter()
-                .map(|(label, id)| {
+                .map(|(label, id, search_text)| {
                     SelectOption::new(
                         label,
                         Action::new_command_with_argument("tagbase-memo", "open-memo", &id),
                     )
+                    .with_search_text(search_text)
                 })
                 .collect();
         if options.is_empty() {
@@ -755,7 +756,7 @@ fn open_memo_options(
     opened_texts: &[String],
     focus: Option<usize>,
     stored: &[Memo],
-) -> Vec<(String, String)> {
+) -> Vec<(String, String, String)> {
     let opened_options = opened
         .iter()
         .enumerate()
@@ -769,6 +770,7 @@ fn open_memo_options(
             (
                 format!("{}: {label}", index + 1),
                 memo.id.to_string_lossy().into_owned(),
+                text.to_owned(),
             )
         });
     let stored_options = stored
@@ -779,6 +781,7 @@ fn open_memo_options(
             (
                 format!("未表示: {label}"),
                 memo.id.to_string_lossy().into_owned(),
+                memo.content.text.clone(),
             )
         });
     opened_options.chain(stored_options).collect()
@@ -850,10 +853,26 @@ mod tests {
         assert_eq!(
             open_memo_options(&opened, &texts, Some(1), &stored),
             vec![
-                ("1: 編集中の a".to_owned(), "a.md".to_owned()),
-                ("未表示: c の本文".to_owned(), "c.md".to_owned()),
-                ("未表示: （空のメモ）".to_owned(), "d.md".to_owned()),
-                ("未表示: E".to_owned(), "e.md".to_owned()),
+                (
+                    "1: 編集中の a".to_owned(),
+                    "a.md".to_owned(),
+                    "\n編集中の a".to_owned(),
+                ),
+                (
+                    "未表示: c の本文".to_owned(),
+                    "c.md".to_owned(),
+                    "\n\nc の本文".to_owned(),
+                ),
+                (
+                    "未表示: （空のメモ）".to_owned(),
+                    "d.md".to_owned(),
+                    "".to_owned(),
+                ),
+                (
+                    "未表示: E".to_owned(),
+                    "e.md".to_owned(),
+                    "e の本文".to_owned(),
+                ),
             ]
         );
     }
