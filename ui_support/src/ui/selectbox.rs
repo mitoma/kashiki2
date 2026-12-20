@@ -4,7 +4,6 @@ use std::{
 };
 
 use glam::{Quat, Vec3};
-use log::info;
 use similar::{ChangeTag, capture_diff_slices};
 use stroke_parser::Action;
 use text_buffer::{
@@ -14,7 +13,7 @@ use text_buffer::{
 
 use font_rasterizer::{
     char_width_calcurator::CharWidthCalculator, glyph_instances::GlyphInstances,
-    vector_instances::VectorInstances,
+    glyph_vertex_buffer::Direction, vector_instances::VectorInstances,
 };
 
 use crate::editor_settings::EditorTextContextProfile;
@@ -29,11 +28,15 @@ use crate::{
     ui_context::TextContext,
 };
 
-use super::{select_option::SelectOption, textedit::TextEdit};
+use super::{
+    select_option::{SEARCH_EXCERPT_CHARS, SelectOption},
+    textedit::TextEdit,
+};
 
 const TITLE_TEXT_INDEX: usize = 0;
 const SEARCH_TEXT_INDEX: usize = 1;
 const SELECT_ITEMS_TEXT_INDEX: usize = 2;
+const SEARCH_EXCERPT_SEPARATOR: &str = " — ";
 
 type SelectionAction = Box<dyn Fn(&[usize]) -> Action>;
 
@@ -67,6 +70,7 @@ pub struct SelectBox {
     cancellable: bool,
     max_line: usize,
     visible_start: usize,
+    pending_excerpt_glyphs: String,
 }
 
 impl SelectBox {
@@ -200,7 +204,33 @@ impl SelectBox {
         };
         layout.add_model(Box::new(search_text_edit));
 
-        let select_items_text_edit = TextEdit::new(Self::text_context(context));
+        let mut item_context = Self::text_context(context);
+        if options.iter().any(SelectOption::has_additional_search_text) {
+            let calculator = context.char_width_calcurator();
+            let label_width = options
+                .iter()
+                .map(|option| {
+                    if show_action_name {
+                        calculator.len(&option.option_string(0))
+                    } else {
+                        calculator.len(&option.text)
+                    }
+                })
+                .max()
+                .unwrap_or(0);
+            // 初回のカメラ合わせで、検索後に現れる抜粋の分も確保する。
+            let cells = label_width as f32 / 2.0
+                + (SEARCH_EXCERPT_CHARS + 3) as f32
+                + calculator.len(SEARCH_EXCERPT_SEPARATOR) as f32 / 2.0
+                + if show_action_name { 2.0 } else { 0.0 }
+                + if multi_selection.is_some() { 4.0 } else { 0.0 };
+            let min_bound = match item_context.direction {
+                Direction::Horizontal => &mut item_context.min_bound.x,
+                Direction::Vertical => &mut item_context.min_bound.y,
+            };
+            *min_bound = min_bound.max(cells * item_context.col_interval.abs());
+        }
+        let select_items_text_edit = TextEdit::new(item_context);
         layout.add_model(Box::new(select_items_text_edit));
         layout.set_focus_model_index(SEARCH_TEXT_INDEX, false);
 
@@ -215,6 +245,7 @@ impl SelectBox {
             cancellable: true,
             max_line: 10,
             visible_start: 0,
+            pending_excerpt_glyphs: String::new(),
         };
         result.update_select_items_text_edit();
         result.update_current_selection();
@@ -238,19 +269,23 @@ impl SelectBox {
         self.layout.models_mut()[SELECT_ITEMS_TEXT_INDEX].as_mut()
     }
 
-    fn narrowd_options(&self) -> Vec<(usize, &SelectOption)> {
-        let text = self.search_text_edit().to_string();
-        let search_keywords = text
+    fn search_keywords(&self) -> Vec<String> {
+        self.search_text_edit()
+            .to_string()
             .split_whitespace()
             .map(str::to_lowercase)
-            .collect::<Vec<_>>();
-        if search_keywords.is_empty() {
-            return self.options.iter().enumerate().collect::<Vec<_>>();
-        }
+            .collect()
+    }
+
+    fn narrowd_options(&self) -> Vec<(usize, &SelectOption)> {
+        self.matching_options(&self.search_keywords())
+    }
+
+    fn matching_options(&self, keywords: &[String]) -> Vec<(usize, &SelectOption)> {
         self.options
             .iter()
             .enumerate()
-            .filter(|(_, op)| op.contains_all_normalized(&search_keywords, self.show_action_name))
+            .filter(|(_, op)| op.contains_all_normalized(keywords, self.show_action_name))
             .collect::<Vec<_>>()
     }
 
@@ -271,21 +306,37 @@ impl SelectBox {
     }
 
     fn update_select_items_text_edit(&mut self) {
-        if self.current_selection >= self.narrowd_options().len() {
-            self.current_selection = 0;
-        }
-        let max_options_len = self.max_options_len();
+        let keywords = self.search_keywords();
+        let max_options_len = if self.show_action_name {
+            self.max_options_len()
+        } else {
+            0
+        };
         let current_text: Vec<String> = self
             .select_items_text_edit_mut()
             .to_string()
             .lines()
             .map(|s| s.to_owned())
             .collect();
-        let next_text: Vec<String> = self
-            .narrowd_options()
+        let matches = self.matching_options(&keywords);
+        let count = matches.len();
+        let selection = if self.current_selection < count {
+            self.current_selection
+        } else {
+            0
+        };
+        let start = if count <= self.max_line || selection < self.max_line / 2 {
+            0
+        } else {
+            (selection - self.max_line / 2).min(count - self.max_line)
+        };
+        let end = (start + self.max_line).min(count);
+
+        let mut excerpt_glyphs = String::new();
+        let next_text: Vec<String> = matches[start..end]
             .iter()
             .map(|(index, s)| {
-                let text = if self.show_action_name {
+                let mut text = if self.show_action_name {
                     // option 毎に文字列をキャッシュするとかもう少し効率のいい方法はあるだろうけど
                     // 今はめんどいのでこれぐらい雑に済ませておく
                     s.option_string(
@@ -296,40 +347,30 @@ impl SelectBox {
                 } else {
                     s.option_string_short()
                 };
+                if let Some(excerpt) = s.search_excerpt(&keywords, self.show_action_name) {
+                    text.push_str(SEARCH_EXCERPT_SEPARATOR);
+                    text.push_str(&excerpt);
+                    excerpt_glyphs.push_str(SEARCH_EXCERPT_SEPARATOR);
+                    excerpt_glyphs.push_str(&excerpt);
+                }
                 self.with_selection_marker(*index, text)
             })
             .collect();
-        let next_text_line_count = next_text.len();
-        let next_text = if next_text_line_count > self.max_line {
-            // current_selection が max_line より小さい場合は先頭から max_line 行分
-            // current_selection が最後から max_line より小さい場合は最後から max_line 行分
-            // current_selection を中心に max_line 行分だけ表示する
-            let start = if self.current_selection < self.max_line / 2 {
-                0
-            } else if next_text_line_count - self.current_selection <= self.max_line / 2 {
-                next_text_line_count - self.max_line
-            } else {
-                self.current_selection - (self.max_line / 2)
-            };
-            let end = (start + self.max_line).min(next_text_line_count);
-            self.visible_start = start;
-            next_text[start..end].to_vec()
-        } else {
-            self.visible_start = 0;
-            next_text
-        };
+        self.current_selection = selection;
+        self.visible_start = start;
+        if current_text != next_text {
+            self.pending_excerpt_glyphs = excerpt_glyphs;
+        }
 
         let diff = capture_diff_slices(similar::Algorithm::Patience, &current_text, &next_text);
 
         // まずはバッファの先頭に移動しておく
         self.select_items_text_edit_mut()
             .editor_operation(&EditorOperation::BufferHead);
-        info!("------------");
         for change in diff
             .iter()
             .flat_map(|d| d.iter_changes(&current_text, &next_text))
         {
-            info!("change: {:?}", change);
             match change.tag() {
                 ChangeTag::Equal => {
                     // 同じ場合は次の行に移動する
@@ -492,6 +533,9 @@ impl Model for SelectBox {
     }
 
     fn update(&mut self, context: &UiContext) {
+        if !self.pending_excerpt_glyphs.is_empty() {
+            context.register_string(std::mem::take(&mut self.pending_excerpt_glyphs));
+        }
         self.layout.update(context);
     }
 
@@ -745,6 +789,7 @@ mod tests {
                 cancellable: true,
                 max_line: 10,
                 visible_start: 0,
+                pending_excerpt_glyphs: String::new(),
             },
             receiver,
         )
@@ -1035,8 +1080,8 @@ mod tests {
     }
 
     #[test]
-    fn filters_options_by_additional_search_text() {
-        let (mut model, _) = select_box(2);
+    fn shows_excerpts_only_for_body_matches_and_preserves_selection() {
+        let (mut model, receiver) = select_box(2);
         model.options = vec![
             SelectOption::new(
                 "first title".to_owned(),
@@ -1049,16 +1094,26 @@ mod tests {
             )
             .with_search_text("different body"),
         ];
-        model
-            .search_text_edit_mut()
-            .editor_operation(&EditorOperation::InsertString("UNIQUE".to_owned()));
-
-        let filtered = model.narrowd_options();
+        model.editor_operation(&EditorOperation::InsertString("first".to_owned()));
         assert_eq!(
-            filtered.iter().map(|(index, _)| *index).collect::<Vec<_>>(),
-            vec![0]
+            model.select_items_text_edit_mut().to_string().trim(),
+            "first title"
         );
-        assert_eq!(filtered[0].1.option_string_short(), "first title");
+
+        model.editor_operation(&EditorOperation::InsertString(" UNIQUE".to_owned()));
+        assert_eq!(
+            model.select_items_text_edit_mut().to_string().trim(),
+            "first title — unique phrase in the body"
+        );
+        assert!(model.pending_excerpt_glyphs.contains("unique phrase"));
+        model.editor_operation(&EditorOperation::InsertEnter);
+        assert_eq!(
+            receiver.try_iter().collect::<Vec<_>>(),
+            vec![
+                Action::new_command("world", "remove-current"),
+                Action::new_command("test", "first"),
+            ]
+        );
     }
 
     #[test]
