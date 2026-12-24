@@ -5,13 +5,14 @@
 "aqua:mdbook" = "0.5.4"
 "github:wasm-bindgen/wasm-bindgen" = "0.2.130"
 "cargo:cargo-bloat" = "0.12.1"
+"github:rui314/mold" = "3.1.0"
 
 # ビルドキャッシュ (https://github.com/jdx/mr-boxington)
-"mr-boxington" = "1.30.0"
+"mr-boxington" = "2.5.1"
 
 [vars]
 # タスクで使う cargo コマンド。mbx をやめる場合は "cargo" に戻す
-cargo = "cargo"
+cargo = "mbx"
 
 [tasks.apng-build-sites]
 description = "apng 用のプロジェクトをビルドする"

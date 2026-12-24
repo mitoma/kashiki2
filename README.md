@@ -117,9 +117,15 @@ cargo run --bin kashikishi --release
 
 #### Windows でのビルドの注意点
 
-Windows でビルドを行う際、環境によっては 'error: linker `link.exe` not found' というエラーが表示されることがあります。  
-この場合 Build Tools for Visual Studio 2022 をインストールし、C++によるデスクトップ開発用のツールをインストールすることで多く環境で問題を解決できるでしょう。  
-https://visualstudio.microsoft.com/ja/downloads/
+Windows x64 の MSVC ターゲットでは、[Cargo 設定](.cargo/config.toml)で `mold-link.exe` を指定しています。
+Visual Studio 2022 の [Build Tools](https://visualstudio.microsoft.com/ja/downloads/)（「C++ によるデスクトップ開発」）と [mise](https://mise.jdx.dev/) を用意し、リポジトリのルートで次を実行してください。
+
+```powershell
+mise install github:rui314/mold
+mise exec -- cargo run --bin kashikishi --release
+```
+
+`mise exec` を使わずに `cargo` を実行する場合は、`mold-link.exe` が `PATH` 上に必要です。
 
 #### Linux でのビルドの注意点
 
