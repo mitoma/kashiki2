@@ -31,6 +31,12 @@ jobs:
     steps:
       - uses: actions/checkout@v6
 
+      - name: Install mold for Windows MSVC
+        if: matrix.job.os == 'windows'
+        uses: jdx/mise-action@v3
+        with:
+          install_args: github:rui314/mold
+
       - uses: mitoma/sver-actions/setup@v2
         with:
           os: ${{ matrix.job.os }}
@@ -84,6 +90,12 @@ jobs:
 
     steps:
       - uses: actions/checkout@v6
+
+      - name: Install mold for Windows MSVC
+        if: matrix.job.os == 'windows'
+        uses: jdx/mise-action@v3
+        with:
+          install_args: github:rui314/mold
 
       - uses: mitoma/sver-actions/setup@v2
         with:
