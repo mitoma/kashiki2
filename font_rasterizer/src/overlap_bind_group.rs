@@ -174,6 +174,7 @@ impl OverlapBindGroup {
     }
 
     pub fn update_buffer(&mut self, queue: &wgpu::Queue) {
+        crate::render_stats::record_write_buffer(std::mem::size_of::<Uniforms>() as u64);
         queue.write_buffer(&self.buffer, 0, bytemuck::cast_slice(&[self.uniforms]))
     }
 }

@@ -13,5 +13,7 @@ pub(crate) fn upload_buffer(
         mapped_at_creation: false,
     });
     queue.write_buffer(&buffer, 0, contents);
+    crate::render_stats::record_buffer_created(contents.len() as u64);
+    crate::render_stats::record_write_buffer(contents.len() as u64);
     buffer
 }

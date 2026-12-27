@@ -3,6 +3,7 @@ use std::collections::VecDeque;
 use font_rasterizer::{
     gpu_timer::GpuPassTimes,
     random::set_random_seed,
+    render_stats::RenderStats,
     time::{ClockMode, increment_fixed_clock, set_clock_mode},
 };
 use image::{ImageBuffer, Rgba};
@@ -47,11 +48,14 @@ pub struct FrameStats {
     pub max: Duration,
     /// レンダーパスごとの GPU 時間の平均。タイムスタンプクエリが使えない環境では None
     pub gpu_average: Option<GpuPassTimes>,
+    /// draw 数や Buffer 書き込み量のフレームあたり平均
+    pub render_average: RenderStats,
 }
 
 struct FrameSample {
     duration: Duration,
     gpu: Option<GpuPassTimes>,
+    render: RenderStats,
 }
 
 impl FrameStats {
@@ -80,6 +84,12 @@ impl FrameStats {
                 .max()
                 .unwrap_or_default(),
             gpu_average,
+            render_average: RenderStats::average(
+                &samples
+                    .iter()
+                    .map(|sample| sample.render)
+                    .collect::<Vec<_>>(),
+            ),
         }
     }
 
@@ -156,6 +166,7 @@ where
         frame_samples.push_back(FrameSample {
             duration,
             gpu: state.gpu_pass_times(),
+            render: font_rasterizer::render_stats::take(),
         });
         let frame_stats = FrameStats::from_samples(&frame_samples);
         for name in requests.snapshots.drain(..) {

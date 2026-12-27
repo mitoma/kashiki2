@@ -5,6 +5,7 @@ use bytemuck::{Pod, Zeroable};
 pub struct ShaderArtUniformBuffer {
     pub buffer: wgpu::Buffer,
     pub bind_group_layout: wgpu::BindGroupLayout,
+    bind_group: wgpu::BindGroup,
 }
 
 #[repr(C)]
@@ -41,9 +42,19 @@ impl ShaderArtUniformBuffer {
             }],
         });
 
+        let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("Shader Art Bind Group"),
+            layout: &bind_group_layout,
+            entries: &[wgpu::BindGroupEntry {
+                binding: 0,
+                resource: buffer.as_entire_binding(),
+            }],
+        });
+
         Self {
             buffer,
             bind_group_layout,
+            bind_group,
         }
     }
 
@@ -65,14 +76,7 @@ impl ShaderArtUniformBuffer {
         queue.write_buffer(&self.buffer, 0, bytemuck::bytes_of(&uniforms));
     }
 
-    pub fn to_bind_group(&self, device: &wgpu::Device) -> wgpu::BindGroup {
-        device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("Shader Art Bind Group"),
-            layout: &self.bind_group_layout,
-            entries: &[wgpu::BindGroupEntry {
-                binding: 0,
-                resource: self.buffer.as_entire_binding(),
-            }],
-        })
+    pub fn to_bind_group(&self) -> &wgpu::BindGroup {
+        &self.bind_group
     }
 }

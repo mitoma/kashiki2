@@ -19,6 +19,7 @@ mod overlap_bind_group;
 pub mod random;
 pub mod rasterizer_pipeline;
 pub mod rasterizer_renderrer;
+pub mod render_stats;
 mod screen_bind_group;
 mod screen_texture;
 mod screen_vertex_buffer;

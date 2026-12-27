@@ -66,6 +66,8 @@ pub struct RasterizerPipeline {
 
     // バックグラウンド用のテクスチャ
     pub(crate) background_image_texture: Option<BackgroundImageTexture>,
+    /// `background_image_texture` を参照する BindGroup。画像の設定時にだけ作り直す
+    background_image_texture_bind_group: Option<wgpu::BindGroup>,
     pub(crate) background_image_bind_group: BackgroundImageBindGroup,
     pub(crate) background_image_render_pipeline: wgpu::RenderPipeline,
 
@@ -76,7 +78,8 @@ pub struct RasterizerPipeline {
     pub(crate) window_size: (u32, u32),
 
     // 画面に表示する用のパイプライン
-    pub(crate) screen_bind_group: ScreenBindGroup,
+    /// `outline_texture` を参照する BindGroup。`outline_texture` は作り直さないので生成時に一度だけ作る
+    pub(crate) outline_bind_group: wgpu::BindGroup,
     pub(crate) screen_render_pipeline: wgpu::RenderPipeline,
     pub(crate) screen_vertex_buffer: ScreenVertexBuffer,
 }
@@ -257,6 +260,7 @@ impl RasterizerPipeline {
             });
 
         let screen_vertex_buffer = ScreenVertexBuffer::new_buffer(device, queue);
+        let outline_bind_group = screen_bind_group.to_bind_group(device, &outline_texture);
 
         Self {
             rasterizer_renderrer,
@@ -265,6 +269,7 @@ impl RasterizerPipeline {
 
             // バックグラウンド
             background_image_texture: None,
+            background_image_texture_bind_group: None,
             background_image_bind_group,
             background_image_render_pipeline,
 
@@ -276,7 +281,7 @@ impl RasterizerPipeline {
 
             // default
             screen_render_pipeline,
-            screen_bind_group,
+            outline_bind_group,
             screen_vertex_buffer,
         }
     }
@@ -300,20 +305,17 @@ impl RasterizerPipeline {
             gpu_timer,
         );
 
-        self.screen_background_image_stage(encoder, device, &screen_view, gpu_timer);
-        self.screen_stage(encoder, device, screen_view, gpu_timer);
+        self.screen_background_image_stage(encoder, &screen_view, gpu_timer);
+        self.screen_stage(encoder, screen_view, gpu_timer);
     }
 
     pub(crate) fn screen_stage(
         &self,
         encoder: &mut wgpu::CommandEncoder,
-        device: &wgpu::Device,
         screen_view: wgpu::TextureView,
         gpu_timer: Option<&GpuTimer>,
     ) {
-        let screen_bind_group = &self
-            .screen_bind_group
-            .to_bind_group(device, &self.outline_texture);
+        let screen_bind_group = &self.outline_bind_group;
         {
             let mut screen_render_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("Screen Render Pass"),
@@ -346,7 +348,6 @@ impl RasterizerPipeline {
     pub(crate) fn screen_background_image_stage(
         &self,
         encoder: &mut wgpu::CommandEncoder,
-        device: &wgpu::Device,
         screen_view: &wgpu::TextureView,
         gpu_timer: Option<&GpuTimer>,
     ) {
@@ -369,9 +370,9 @@ impl RasterizerPipeline {
 
         // シェーダーアートが設定されている場合は優先して描画
         if let Some(shader_art_pipeline) = self.shader_art_pipeline.as_ref() {
-            let bind_group = self.shader_art_uniform_buffer.to_bind_group(device);
+            let bind_group = self.shader_art_uniform_buffer.to_bind_group();
             screen_render_pass.set_pipeline(shader_art_pipeline);
-            screen_render_pass.set_bind_group(0, &bind_group, &[]);
+            screen_render_pass.set_bind_group(0, bind_group, &[]);
             screen_render_pass
                 .set_vertex_buffer(0, self.screen_vertex_buffer.vertex_buffer.slice(..));
             screen_render_pass.set_index_buffer(
@@ -383,13 +384,9 @@ impl RasterizerPipeline {
         }
 
         // 背景画像が設定されている場合は描画
-        let Some(background_image_texture) = self.background_image_texture.as_ref() else {
+        let Some(screen_bind_group) = self.background_image_texture_bind_group.as_ref() else {
             return;
         };
-
-        let screen_bind_group = &self
-            .background_image_bind_group
-            .to_bind_group(device, background_image_texture);
 
         screen_render_pass.set_pipeline(&self.background_image_render_pipeline);
         screen_render_pass.set_bind_group(0, screen_bind_group, &[]);
@@ -410,6 +407,11 @@ impl RasterizerPipeline {
         self.background_image_texture = background_image.map(|image| {
             BackgroundImageTexture::new(device, queue, image, Some("Background Image Texture"))
         });
+        self.background_image_texture_bind_group =
+            self.background_image_texture.as_ref().map(|texture| {
+                self.background_image_bind_group
+                    .to_bind_group(device, texture)
+            });
     }
 
     /// シェーダーアートを設定する。

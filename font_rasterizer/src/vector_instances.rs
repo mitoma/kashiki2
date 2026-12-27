@@ -231,9 +231,11 @@ where
     }
 
     fn create_buffer(key: &T, device: &wgpu::Device, buffer_size: u64) -> wgpu::Buffer {
+        let size = std::mem::size_of::<InstanceRaw>() as u64 * buffer_size * DEFAULT_BUFFER_UNIT;
+        crate::render_stats::record_buffer_created(size);
         device.create_buffer(&wgpu::BufferDescriptor {
             label: Some(&format!("Instances Buffer. key:{key}")),
-            size: std::mem::size_of::<InstanceRaw>() as u64 * buffer_size * DEFAULT_BUFFER_UNIT,
+            size,
             usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         })
@@ -317,7 +319,9 @@ where
                 self.device = device.clone();
                 self.buffer_size = buffer_size;
             }
-            queue.write_buffer(&self.buffer, 0, bytemuck::cast_slice(value_raws.as_slice()));
+            let bytes = bytemuck::cast_slice(value_raws.as_slice());
+            queue.write_buffer(&self.buffer, 0, bytes);
+            crate::render_stats::record_write_buffer(bytes.len() as u64);
 
             self.updated = false;
         }

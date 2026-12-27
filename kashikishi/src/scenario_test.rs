@@ -355,6 +355,18 @@ fn save_frame_stats(dir: &Path, snapshot: &Snapshot) -> Result<(), ScenarioError
             ));
         }
     }
+    let render = &stats.render_average;
+    line.push_str(&format!(
+        "\tdraws={}\tdraw_instances={}\tset_bind_groups={}\tset_vertex_buffers={}\twrite_buffers={}\twrite_bytes={}\tbuffers_created={}\tbuffer_bytes_created={}",
+        render.draw_calls,
+        render.draw_instances,
+        render.set_bind_groups,
+        render.set_vertex_buffers,
+        render.write_buffers,
+        render.write_bytes,
+        render.buffers_created,
+        render.buffer_bytes_created
+    ));
     eprintln!("{line}");
     let path = dir.join(PERFORMANCE_LOG);
     std::fs::OpenOptions::new()

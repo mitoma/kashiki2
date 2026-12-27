@@ -6,6 +6,7 @@ use crate::{
     gpu_timer::{GpuPass, GpuTimer},
     overlap_bind_group::OverlapBindGroup,
     rasterizer_pipeline::Buffers,
+    render_stats::{record_draw, record_set_bind_group, record_set_vertex_buffer},
     screen_bind_group::ScreenBindGroup,
     screen_texture::ScreenTexture,
     screen_vertex_buffer::ScreenVertexBuffer,
@@ -28,6 +29,8 @@ pub struct RasterizerRenderrer {
     pub(crate) overlap_bind_group: OverlapBindGroup,
     path_pipeline: wgpu::RenderPipeline,
     opaque_opacity_buffer: wgpu::Buffer,
+    /// 直前に作った batch ごとの不透明度 Buffer。不透明度の並びが変わらない間は使い回す
+    opacity_cache: std::sync::Mutex<Option<(Vec<f32>, wgpu::Buffer)>>,
     color_texture: ScreenTexture,
     resolve_bind_group: wgpu::BindGroup,
     resolve_pipeline: wgpu::RenderPipeline,
@@ -171,6 +174,7 @@ impl RasterizerRenderrer {
             overlap_bind_group,
             path_pipeline,
             opaque_opacity_buffer,
+            opacity_cache: Default::default(),
             color_texture,
             resolve_bind_group,
             resolve_pipeline,
@@ -239,13 +243,21 @@ impl RasterizerRenderrer {
         }
         let opacity_buffer = buffers.iter().any(|batch| batch.opacity != 1.0).then(|| {
             let opacities: Vec<f32> = buffers.iter().map(|batch| batch.opacity).collect();
-            upload_buffer(
-                &self.device,
-                &self.queue,
-                "Windfoil batch opacity",
-                bytemuck::cast_slice(&opacities),
-                wgpu::BufferUsages::VERTEX,
-            )
+            let mut cache = self.opacity_cache.lock().unwrap();
+            match cache.as_ref() {
+                Some((cached, buffer)) if *cached == opacities => buffer.clone(),
+                _ => {
+                    let buffer = upload_buffer(
+                        &self.device,
+                        &self.queue,
+                        "Windfoil batch opacity",
+                        bytemuck::cast_slice(&opacities),
+                        wgpu::BufferUsages::VERTEX,
+                    );
+                    *cache = Some((opacities, buffer.clone()));
+                    buffer
+                }
+            }
         });
         {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -266,24 +278,31 @@ impl RasterizerRenderrer {
             });
             pass.set_pipeline(&self.path_pipeline);
             pass.set_bind_group(0, &self.overlap_bind_group.bind_group, &[]);
+            record_set_bind_group();
             if opacity_buffer.is_none() {
                 pass.set_vertex_buffer(1, self.opaque_opacity_buffer.slice(..));
+                record_set_vertex_buffer();
             }
             let mut last_batch_index = None;
             for (paths, source, count, may_warp, batch_index) in &draws {
                 pass.set_bind_group(1, *paths, &[]);
                 pass.set_vertex_buffer(0, source.slice(..));
+                record_set_bind_group();
+                record_set_vertex_buffer();
                 if let Some(buffer) = &opacity_buffer
                     && last_batch_index != Some(*batch_index)
                 {
                     let size = std::mem::size_of::<f32>() as u64;
                     let offset = *batch_index as u64 * size;
                     pass.set_vertex_buffer(1, buffer.slice(offset..offset + size));
+                    record_set_vertex_buffer();
                     last_batch_index = Some(*batch_index);
                 }
                 pass.draw(0..QUAD_VERTICES, 0..*count);
+                record_draw(*count);
                 if *may_warp {
                     pass.draw(QUAD_VERTICES..QUAD_VERTICES + WARP_MESH_VERTICES, 0..*count);
+                    record_draw(*count);
                 }
             }
         }
