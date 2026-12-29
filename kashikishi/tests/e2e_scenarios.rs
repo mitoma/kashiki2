@@ -360,7 +360,7 @@ fn editor_controls_overlay_changes_the_document_without_taking_focus() {
 {"Command":["kashikishi","toggle-editor-controls","None"]}
 {"Command":["action_recorder","wait",{"Integer":1500}]}
 {"Command":["action_recorder","snapshot",{"String":"open"}]}
-{"Command":["world","move-to-click",{"Point":[230.0,372.0]}]}
+{"Command":["world","move-to-click",{"Point":[200.0,363.0]}]}
 {"Command":["world","move-to-click",{"Point":[342.0,468.0]}]}
 {"Command":["edit","buffer-last","None"]}
 {"ImeInput":"control-panel-focus"}
@@ -392,8 +392,15 @@ fn editor_controls_overlay_changes_the_document_without_taking_focus() {
             .to_rgba8()
     };
     let [before, open, updated, closed] = ["before", "open", "changed", "closed"].map(read_image);
-    assert_ne!(open.get_pixel(327, 330), before.get_pixel(327, 330));
-    assert_ne!(updated.get_pixel(327, 330), closed.get_pixel(327, 330));
+    assert_ne!(open.get_pixel(345, 320), before.get_pixel(345, 320));
+    assert_ne!(updated.get_pixel(345, 320), closed.get_pixel(345, 320));
+    for (x, y) in [(240, 363), (345, 330)] {
+        assert_eq!(
+            open.get_pixel(x, y),
+            before.get_pixel(x, y),
+            "button padding at ({x}, {y})"
+        );
+    }
 
     // 800×600 の画面で、ボタンや文字と重ならない位置から枠の四辺を確認する。
     for (x, y) in [(12, 420), (387, 420), (120, 283), (120, 587)] {

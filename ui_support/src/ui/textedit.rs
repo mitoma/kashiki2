@@ -1196,6 +1196,8 @@ impl TextEdit {
     pub(crate) fn set_overlay_geometry(&mut self, position: Vec3, scale: f32) {
         self.position
             .update_duration_and_easing_func(web_time::Duration::ZERO, nenobi::functions::sin_out);
+        self.bound
+            .update_duration_and_easing_func(web_time::Duration::ZERO, nenobi::functions::sin_out);
         if self.world_scale != [scale; 2] {
             self.set_world_scale([scale; 2]);
             self.config_updated = true;

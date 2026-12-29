@@ -1,4 +1,10 @@
-use font_rasterizer::{context::WindowSize, glyph_vertex_buffer::Direction};
+use font_rasterizer::{
+    color_theme::ColorTheme,
+    context::WindowSize,
+    glyph_vertex_buffer::Direction,
+    motion::{CameraDetail, MotionFlags},
+    vector_instances::{InstanceAttributes, VectorInstances},
+};
 use glam::{Vec2, Vec3};
 use stroke_parser::Action;
 use text_buffer::action::EditorOperation;
@@ -9,11 +15,15 @@ use crate::{
     ui_context::{CharEasings, TextContext, UiContext},
 };
 
-use super::view_element_state::{BORDER_OUTSET, SURFACE_OUTSET};
+use super::view_element_state::{
+    BORDER_OUTSET, SURFACE_OUTSET, SurfaceGeometry, surface_corner_radius,
+    update_model_surface_instances,
+};
 
 const HEIGHT: f32 = 3.2;
 const WIDTH: f32 = 24.0;
 const BUTTON_WIDTH: f32 = 4.0;
+const BUTTON_PADDING: Vec2 = Vec2::new(0.55, 0.4);
 const LABEL_WIDTH: f32 = 10.0;
 const MARGIN: f32 = 0.04;
 const SCALE: f32 = 0.05;
@@ -59,6 +69,50 @@ struct ControlCell {
     width: f32,
     action: Option<Action>,
     model: Option<TextEdit>,
+    button_surface: ButtonSurface,
+}
+
+#[derive(Default)]
+struct ButtonSurface {
+    geometry: SurfaceGeometry,
+    instances: Option<VectorInstances<String>>,
+    layout: Option<(Vec2, Vec3, f32, ColorTheme)>,
+}
+
+impl ButtonSurface {
+    fn update(&mut self, context: &UiContext, size: Vec2, position: Vec3, scale: f32) {
+        let layout = (size, position, scale, *context.color_theme());
+        if self.layout == Some(layout) {
+            return;
+        }
+        self.layout = Some(layout);
+        let size = size.to_array();
+        let (key, instance_scale) = self.geometry.resolve(
+            size,
+            size,
+            surface_corner_radius(ModelBorder::Rounded),
+            context,
+        );
+        update_model_surface_instances(
+            &mut self.instances,
+            ModelSurfaceStyle::OPAQUE_THEME_BACKGROUND_HIGHLIGHT,
+            &key,
+            InstanceAttributes {
+                position,
+                world_scale: [scale; 2],
+                instance_scale,
+                motion: MotionFlags::builder()
+                    .camera_detail(CameraDetail::IGNORE_CAMERA)
+                    .build(),
+                ..Default::default()
+            },
+            context,
+        );
+    }
+
+    fn slot_width(width: f32) -> f32 {
+        width.max(BUTTON_WIDTH)
+    }
 }
 
 impl ControlCell {
@@ -68,6 +122,7 @@ impl ControlCell {
             width,
             action: None,
             model: None,
+            button_surface: ButtonSurface::default(),
         }
     }
 
@@ -149,6 +204,7 @@ impl OverlayControls {
                     && old.action.is_some() == new.action.is_some()
                 {
                     new.model = old.model.take();
+                    new.button_surface = std::mem::take(&mut old.button_surface);
                 }
             }
         }
@@ -177,46 +233,66 @@ impl OverlayControls {
             let mut x = origin.x;
             let y = origin.y + geometry.content_size.y - (row as f32 + 0.5) * HEIGHT;
             for cell in &mut controls.0 {
+                let button = cell.action.is_some();
+                let button_size = button.then(|| {
+                    let text_width: f32 = cell
+                        .label
+                        .chars()
+                        .map(|c| context.char_width_calcurator().get_width(c).to_f32())
+                        .sum();
+                    Vec2::new(text_width.max(0.5), 1.0) + 2.0 * BUTTON_PADDING
+                });
+                let slot_width =
+                    button_size.map_or(cell.width, |size| ButtonSurface::slot_width(size.x));
+                let position = Vec3::new(x + slot_width / 2.0, y, 0.0);
                 let model = cell.model.get_or_insert_with(|| {
                     let mut model = overlay_text(
                         context,
-                        Vec2::new(cell.width, HEIGHT) - Vec2::splat(2.0 * SURFACE_OUTSET),
+                        if button {
+                            Vec2::ZERO
+                        } else {
+                            Vec2::new(cell.width, HEIGHT) - Vec2::splat(2.0 * SURFACE_OUTSET)
+                        },
                     );
-                    if cell.action.is_some() {
-                        model.set_surface_style(
-                            ModelSurfaceStyle::OPAQUE_THEME_BACKGROUND_HIGHLIGHT,
-                        );
-                    }
                     context.register_string(cell.label.clone());
                     model.editor_operation(&EditorOperation::InsertString(cell.label.clone()));
                     model
                 });
-                model.set_overlay_geometry(Vec3::new(x + cell.width / 2.0, y, 0.0), geometry.scale);
+                // TextEdit の bound は行末キャレット用に 1 セル余分に取る。
+                let label_position = if button {
+                    position + Vec3::X * 0.5
+                } else {
+                    position
+                };
+                model.set_overlay_geometry(label_position, geometry.scale);
                 model.update(context);
+                if let Some(size) = button_size {
+                    cell.button_surface
+                        .update(context, size, position, geometry.scale);
+                }
                 x += cell.width;
             }
         }
     }
 
     pub fn render_batch(&self) -> ModelRenderBatch<'_> {
-        let models = || {
-            self.rows
-                .iter()
-                .flat_map(|row| row.0.iter().filter_map(|cell| cell.model.as_ref()))
-        };
+        let cells = || self.rows.iter().flat_map(|row| &row.0);
         ModelRenderBatch {
             surface_instances: self
                 .frame
                 .iter()
-                .chain(models())
                 .flat_map(Model::surface_instances)
+                .chain(cells().filter_map(|cell| cell.button_surface.instances.as_ref()))
                 .collect(),
             vector_instances: self
                 .frame
                 .iter()
                 .flat_map(Model::vector_instances)
                 .collect(),
-            glyph_instances: models().flat_map(Model::glyph_instances).collect(),
+            glyph_instances: cells()
+                .filter_map(|cell| cell.model.as_ref())
+                .flat_map(Model::glyph_instances)
+                .collect(),
             opacity: 1.0,
         }
     }
@@ -239,13 +315,21 @@ impl OverlayControls {
         };
         let mut edge = 0.0;
         for cell in &row.0 {
-            edge += cell.width;
-            if local.x < edge {
+            if local.x < edge + cell.width {
                 return match &cell.action {
-                    Some(action) => ControlClick::Button(action.clone()),
-                    None => ControlClick::Surface,
+                    Some(action)
+                        if local.x
+                            < edge
+                                + ButtonSurface::slot_width(
+                                    cell.button_surface.layout.map_or(0.0, |(size, ..)| size.x),
+                                ) =>
+                    {
+                        ControlClick::Button(action.clone())
+                    }
+                    _ => ControlClick::Surface,
                 };
             }
+            edge += cell.width;
         }
         ControlClick::Surface
     }
