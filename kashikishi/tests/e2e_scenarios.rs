@@ -386,15 +386,25 @@ fn editor_controls_overlay_changes_the_document_without_taking_focus() {
     assert!(changed.contains("control-panel-focus"));
     assert_eq!(changed, read("closed"));
 
-    let sample_button = |name| {
+    let read_image = |name| {
         image::open(snapshots.join(format!("{name}.png")))
             .unwrap()
             .to_rgba8()
-            .get_pixel(327, 330)
-            .to_owned()
     };
-    assert_ne!(sample_button("open"), sample_button("before"));
-    assert_ne!(sample_button("changed"), sample_button("closed"));
+    let [before, open, updated, closed] = ["before", "open", "changed", "closed"].map(read_image);
+    assert_ne!(open.get_pixel(327, 330), before.get_pixel(327, 330));
+    assert_ne!(updated.get_pixel(327, 330), closed.get_pixel(327, 330));
+
+    // 800×600 の画面で、ボタンや文字と重ならない位置から枠の四辺を確認する。
+    for (x, y) in [(12, 420), (387, 420), (120, 283), (120, 587)] {
+        let border = open.get_pixel(x, y);
+        assert_ne!(border, before.get_pixel(x, y), "border at ({x}, {y})");
+        assert_eq!(
+            border,
+            updated.get_pixel(x, y),
+            "updated border at ({x}, {y})"
+        );
+    }
 }
 
 #[test]
