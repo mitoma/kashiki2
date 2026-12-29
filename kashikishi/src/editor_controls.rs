@@ -1,6 +1,7 @@
 use font_rasterizer::{context::WindowSize, glyph_vertex_buffer::Direction};
 use stroke_parser::Action;
 use ui_support::{
+    camera::CameraFollowMode,
     layout_engine::{ModelRenderBatch, TextEditControls},
     ui::{ControlClick, ControlRow, OverlayControls},
     ui_context::UiContext,
@@ -15,7 +16,7 @@ fn toggle_panel_action() -> Action {
 #[derive(Default)]
 pub(crate) struct EditorControls {
     visible: bool,
-    panel: Option<((TextEditControls, bool), OverlayControls)>,
+    panel: Option<((TextEditControls, CameraFollowMode), OverlayControls)>,
 }
 
 impl EditorControls {
@@ -30,7 +31,11 @@ impl EditorControls {
         self.panel = None;
     }
 
-    pub(crate) fn update(&mut self, context: &UiContext, state: Option<(TextEditControls, bool)>) {
+    pub(crate) fn update(
+        &mut self,
+        context: &UiContext,
+        state: Option<(TextEditControls, CameraFollowMode)>,
+    ) {
         let Some(state) = state.filter(|_| self.visible) else {
             self.clear();
             return;
@@ -56,7 +61,7 @@ impl EditorControls {
     }
 }
 
-fn panel(state: TextEditControls, camera_follow: bool) -> OverlayControls {
+fn panel(state: TextEditControls, camera_follow: CameraFollowMode) -> OverlayControls {
     let world = |name| Action::new_command("world", name);
     let direction = match state.direction {
         Direction::Horizontal => "横書き",
@@ -67,7 +72,10 @@ fn panel(state: TextEditControls, camera_follow: bool) -> OverlayControls {
         ControlRow::toggle("書字方向", direction, world("change-direction")),
         ControlRow::toggle(
             "カメラ追従",
-            if camera_follow { "オン" } else { "オフ" },
+            match camera_follow {
+                CameraFollowMode::Front => "正面",
+                CameraFollowMode::KeepTilt => "傾き維持",
+            },
             world("toggle-camera-follow"),
         ),
         ControlRow::stepper(

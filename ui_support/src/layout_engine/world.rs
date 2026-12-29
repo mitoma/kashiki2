@@ -21,7 +21,7 @@ use crate::{
 };
 
 use crate::{
-    camera::{Camera, CameraAdjustment, CameraOperation},
+    camera::{Camera, CameraAdjustment, CameraFollowMode, CameraOperation},
     layout_engine::{ImeCursorArea, Model, ModelOperation, TextEditControls, WorldLayout},
 };
 
@@ -109,8 +109,8 @@ pub trait World {
     fn text_edit_controls(&self) -> Option<TextEditControls> {
         None
     }
-    fn camera_follow(&self) -> bool {
-        true
+    fn camera_follow(&self) -> CameraFollowMode {
+        CameraFollowMode::default()
     }
     fn toggle_camera_follow(&mut self) {}
     fn current_string(&self) -> String;

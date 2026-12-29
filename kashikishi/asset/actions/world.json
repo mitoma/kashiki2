@@ -212,7 +212,7 @@
     {
         "namespace": "world",
         "name": "toggle-camera-follow",
-        "description": "カメラのキャレット追従を切り替え"
+        "description": "カメラのキャレット追従を正面と傾き維持で切り替える"
     },
     {
         "namespace": "world",

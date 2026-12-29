@@ -8,7 +8,7 @@ use crate::ui_context::{CharEasingsPreset, UiContext};
 
 use crate::{
     action::add_model_to_world,
-    camera::{CameraAdjustment, CameraOperation},
+    camera::{CameraAdjustment, CameraFollowMode, CameraOperation},
     layout_engine::{Model, ModelBorder, ModelOperation, RemovedModelType, World, WorldLayout},
     ui::TextInput,
 };
@@ -46,7 +46,9 @@ fn remove_current(_arg: &ActionArgument, _context: &UiContext, world: &mut dyn W
     let removed_model_type = world.remove_current();
     world.re_layout();
     match removed_model_type {
-        RemovedModelType::Modal if world.camera_follow() || world.has_modal() => {
+        RemovedModelType::Modal
+            if world.camera_follow() == CameraFollowMode::Front || world.has_modal() =>
+        {
             world.look_current(CameraAdjustment::NoCare)
         }
         RemovedModelType::Modal => {}

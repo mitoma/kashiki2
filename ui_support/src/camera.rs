@@ -135,6 +135,13 @@ pub enum CameraAdjustment {
     NoCare,
 }
 
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub enum CameraFollowMode {
+    #[default]
+    Front,
+    KeepTilt,
+}
+
 pub struct CameraController {
     speed: f32,
     is_up_pressed: bool,
@@ -262,6 +269,16 @@ impl CameraController {
     }
 
     pub fn look_at(&self, camera: &mut Camera, target: &dyn Model, adjustment: CameraAdjustment) {
+        self.look_at_with_follow_mode(camera, target, adjustment, CameraFollowMode::Front);
+    }
+
+    pub(crate) fn look_at_with_follow_mode(
+        &self,
+        camera: &mut Camera,
+        target: &dyn Model,
+        adjustment: CameraAdjustment,
+        follow_mode: CameraFollowMode,
+    ) {
         self.look_at_geometry(
             camera,
             target.bound(),
@@ -270,6 +287,7 @@ impl CameraController {
             target.focus_position(),
             target.rotation(),
             adjustment,
+            follow_mode,
         );
     }
 
@@ -284,13 +302,10 @@ impl CameraController {
         focus_position: Vec3,
         rotation: Quat,
         adjustment: CameraAdjustment,
+        follow_mode: CameraFollowMode,
     ) {
-        let forward_mag = {
-            let forward = Vec3::from(camera.target.last()) - Vec3::from(camera.eye.last());
-            // 向きへの距離
-            forward.length()
-        };
-        let normal = Vec3::Z;
+        let eye_offset = Vec3::from(camera.eye.last()) - Vec3::from(camera.target.last());
+        let forward_mag = eye_offset.length();
 
         // aspect は width / height
         let (w, h) = bound;
@@ -395,10 +410,15 @@ impl CameraController {
             )
         };
 
-        let camera_position = target_position + (rotation * normal * (size));
-
-        let up = rotation * Vec3::Y;
-        camera.up.update([up.x, up.y, up.z]);
+        let front = rotation * Vec3::Z;
+        let eye_direction = match follow_mode {
+            CameraFollowMode::Front => {
+                camera.up.update((rotation * Vec3::Y).into());
+                front
+            }
+            CameraFollowMode::KeepTilt => eye_offset.try_normalize().unwrap_or(front),
+        };
+        let camera_position = target_position + eye_direction * size;
         camera.target.update(target_position.into());
         camera.eye.update(camera_position.into());
     }

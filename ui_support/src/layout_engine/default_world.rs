@@ -14,7 +14,7 @@ use web_time::Duration;
 use crate::ui_context::UiContext;
 
 use crate::{
-    camera::{Camera, CameraAdjustment, CameraController, CameraOperation},
+    camera::{Camera, CameraAdjustment, CameraController, CameraFollowMode, CameraOperation},
     layout_engine::{
         ClickQuery, DebugModelNode, Model, ModelOperation, ModelOperationResult, ModelRenderBatch,
         ModelSurfaceStyle, SplitError, SwitchModelError, World, world::RemovedModelType,
@@ -85,7 +85,7 @@ pub struct DefaultWorld {
     departing_models: Retiring<DepartingModel>,
     focus: usize,
     world_updated: bool,
-    camera_follow: bool,
+    camera_follow: CameraFollowMode,
     direction: Direction,
     layout: WorldLayout,
     split_panes: Option<[usize; 2]>,
@@ -112,7 +112,7 @@ impl DefaultWorld {
             departing_models: Retiring::default(),
             focus: 0,
             world_updated: true,
-            camera_follow: true,
+            camera_follow: CameraFollowMode::default(),
             direction: Direction::Horizontal,
             layout: WorldLayout::Liner,
             split_panes: None,
@@ -129,8 +129,18 @@ impl DefaultWorld {
     fn apply_pending_layout(&mut self) {
         if self.world_updated {
             self.re_layout();
-            if self.camera_follow || self.has_modal() {
-                self.look_current(CameraAdjustment::NoCare);
+            if self.has_modal() {
+                self.look_modal(CameraAdjustment::NoCare);
+            } else if self.split_panes.is_some() {
+                self.fit_split(self.split_adjustment, self.camera_follow);
+            } else if let Some(model) = self.models.get(self.focus) {
+                self.camera_controller.look_at_with_follow_mode(
+                    &mut self.camera,
+                    model.as_ref(),
+                    CameraAdjustment::NoCare,
+                    self.camera_follow,
+                );
+                self.camera_controller.update_camera(&mut self.camera);
             }
             self.world_updated = false;
         }
@@ -187,7 +197,7 @@ impl DefaultWorld {
         move |index| split_panes.is_none_or(|panes| panes.contains(index))
     }
 
-    fn fit_split(&mut self, adjustment: CameraAdjustment) {
+    fn fit_split(&mut self, adjustment: CameraAdjustment, follow_mode: CameraFollowMode) {
         let Some(panes) = self.split_panes else {
             return;
         };
@@ -215,11 +225,17 @@ impl DefaultWorld {
                 .fold(0.0, f32::max);
             center.y = focused.last_position().y;
             anchor_bound.1 = focused.bound().1;
-            self.look_at_split_geometry((bound.x, fit_h), anchor_bound, center, adjustment);
+            self.look_at_split_geometry(
+                (bound.x, fit_h),
+                anchor_bound,
+                center,
+                adjustment,
+                follow_mode,
+            );
             self.center_unfocused_pane_caret();
             return;
         }
-        self.look_at_split_geometry(fit_bound, anchor_bound, center, adjustment);
+        self.look_at_split_geometry(fit_bound, anchor_bound, center, adjustment, follow_mode);
     }
 
     // フォーカスの無い文書は、カーソルが画面の中心の高さに来るように置く
@@ -248,6 +264,7 @@ impl DefaultWorld {
         anchor_bound: (f32, f32),
         center: Vec3,
         adjustment: CameraAdjustment,
+        follow_mode: CameraFollowMode,
     ) {
         // 画面からはみ出す方向はフォーカス中の文書のカーソルに追従させる
         let focus_position = self.models[self.focus].focus_position();
@@ -259,6 +276,7 @@ impl DefaultWorld {
             focus_position,
             Quat::IDENTITY,
             adjustment,
+            follow_mode,
         );
         self.camera_controller.update_camera(&mut self.camera);
     }
@@ -474,7 +492,7 @@ impl World for DefaultWorld {
         self.split_panes = Some(panes);
         self.world_updated = true;
         self.re_layout();
-        self.fit_split(self.split_adjustment);
+        self.fit_split(self.split_adjustment, CameraFollowMode::Front);
         Ok(())
     }
 
@@ -510,7 +528,7 @@ impl World for DefaultWorld {
             self.focus = model_index;
             self.world_updated = true;
             self.re_layout();
-            self.fit_split(self.split_adjustment);
+            self.fit_split(self.split_adjustment, CameraFollowMode::Front);
             return Ok(());
         }
         self.look_at(model_index, CameraAdjustment::NoCare);
@@ -546,7 +564,7 @@ impl World for DefaultWorld {
             } else {
                 self.split_adjustment
             };
-            self.fit_split(adjustment);
+            self.fit_split(adjustment, CameraFollowMode::Front);
             return;
         }
         let Some(model) = self.models.get(model_index) else {
@@ -711,13 +729,16 @@ impl World for DefaultWorld {
         self.models.get(self.focus)?.text_edit_controls()
     }
 
-    fn camera_follow(&self) -> bool {
+    fn camera_follow(&self) -> CameraFollowMode {
         self.camera_follow
     }
 
     fn toggle_camera_follow(&mut self) {
-        self.camera_follow = !self.camera_follow;
-        if self.camera_follow {
+        self.camera_follow = match self.camera_follow {
+            CameraFollowMode::Front => CameraFollowMode::KeepTilt,
+            CameraFollowMode::KeepTilt => CameraFollowMode::Front,
+        };
+        if self.camera_follow == CameraFollowMode::Front {
             self.world_updated = true;
         }
     }
@@ -1291,21 +1312,43 @@ mod font_change_tests {
     }
 
     #[test]
-    fn manual_camera_position_survives_edits_until_follow_is_enabled_again() {
-        let mut world = split_test_world();
-        world.look_current(CameraAdjustment::FitBoth);
-        world.toggle_camera_follow();
-        world.camera_operation(CameraOperation::CangeTargetAndEye(
-            Vec3::new(90.0, 0.0, 0.0),
-            Vec3::new(90.0, 0.0, 20.0),
-        ));
-        let manual_position = world.camera.target_and_eye();
-        world.editor_operation(&EditorOperation::InsertChar('!'));
-        world.apply_pending_layout();
-        assert_eq!(world.camera.target_and_eye(), manual_position);
-        world.toggle_camera_follow();
-        world.apply_pending_layout();
-        assert_ne!(world.camera.target_and_eye(), manual_position);
+    fn camera_follow_keeps_the_same_target_with_or_without_tilt_in_both_layouts() {
+        for split in [false, true] {
+            let mut world = split_test_world();
+            if split {
+                world.split(Direction::Vertical, 1).unwrap();
+                world.look_current(CameraAdjustment::FitWidth);
+            } else {
+                world.look_current(CameraAdjustment::FitBoth);
+            }
+            assert_eq!(world.camera_follow(), CameraFollowMode::Front);
+            world.toggle_camera_follow();
+
+            let manual_target = Vec3::new(90.0, 0.0, 0.0);
+            let manual_offset = Vec3::new(4.0, 3.0, 20.0);
+            world.camera_operation(CameraOperation::CangeTargetAndEye(
+                manual_target,
+                manual_target + manual_offset,
+            ));
+            world.editor_operation(&EditorOperation::InsertChar('!'));
+            world.apply_pending_layout();
+            let (target, eye) = world.camera.target_and_eye();
+            assert_ne!(Vec3::from(target), manual_target);
+            let tilted_offset = Vec3::from(eye) - Vec3::from(target);
+            assert!(
+                tilted_offset
+                    .normalize()
+                    .abs_diff_eq(manual_offset.normalize(), 1e-5)
+            );
+
+            world.toggle_camera_follow();
+            world.apply_pending_layout();
+            let (front_target, front_eye) = world.camera.target_and_eye();
+            assert!(Vec3::from(front_target).abs_diff_eq(Vec3::from(target), 1e-5));
+            let front_offset = Vec3::from(front_eye) - Vec3::from(front_target);
+            assert!(front_offset.normalize().abs_diff_eq(Vec3::Z, 1e-5));
+            assert!((front_offset.length() - tilted_offset.length()).abs() < 1e-5);
+        }
     }
 
     fn assert_split_fits(world: &DefaultWorld) {
