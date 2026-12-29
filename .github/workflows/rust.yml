@@ -4,6 +4,8 @@ on: [push]
 
 env:
   CARGO_TERM_COLOR: always
+  # mr-boxington のキャッシュを checkout 配下に置き、GitHub Actions のキャッシュ対象にする
+  MBX_CACHE_DIR: ${{ github.workspace }}/.cache/mbx
   # CI ではデバッグ情報は不要。Windows ランナーは PDB と mbx のローカルストアでディスクが不足するため無効にする
   CARGO_PROFILE_DEV_DEBUG: "0"
   # ジョブごとに必要なツールだけを install_args で入れるため、未インストールのツールを自動で入れない
@@ -67,6 +69,7 @@ jobs:
           cache_path: |
             ~/.cargo/registry
             ~/.cargo/git
+            ${{ github.workspace }}/.cache/mbx
 
   # build and upload artifact
   build_artifact:
@@ -137,6 +140,7 @@ jobs:
           cache_path: |
             ~/.cargo/registry
             ~/.cargo/git
+            ${{ github.workspace }}/.cache/mbx
             target
           artifact_name: kashikishi-${{ matrix.job.target }}
           artifact_path: artifact
