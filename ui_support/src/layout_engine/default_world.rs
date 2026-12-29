@@ -492,7 +492,7 @@ impl World for DefaultWorld {
         self.split_panes = Some(panes);
         self.world_updated = true;
         self.re_layout();
-        self.fit_split(self.split_adjustment, CameraFollowMode::Front);
+        self.fit_split(self.split_adjustment, self.camera_follow);
         Ok(())
     }
 
@@ -528,7 +528,7 @@ impl World for DefaultWorld {
             self.focus = model_index;
             self.world_updated = true;
             self.re_layout();
-            self.fit_split(self.split_adjustment, CameraFollowMode::Front);
+            self.fit_split(self.split_adjustment, self.camera_follow);
             return Ok(());
         }
         self.look_at(model_index, CameraAdjustment::NoCare);
@@ -564,15 +564,19 @@ impl World for DefaultWorld {
             } else {
                 self.split_adjustment
             };
-            self.fit_split(adjustment, CameraFollowMode::Front);
+            self.fit_split(adjustment, self.camera_follow);
             return;
         }
         let Some(model) = self.models.get(model_index) else {
             return;
         };
         self.focus = model_index;
-        self.camera_controller
-            .look_at(&mut self.camera, model.as_ref(), adjustment);
+        self.camera_controller.look_at_with_follow_mode(
+            &mut self.camera,
+            model.as_ref(),
+            adjustment,
+            self.camera_follow,
+        );
         self.camera_controller.update_camera(&mut self.camera);
     }
 
@@ -1348,6 +1352,36 @@ mod font_change_tests {
             let front_offset = Vec3::from(front_eye) - Vec3::from(front_target);
             assert!(front_offset.normalize().abs_diff_eq(Vec3::Z, 1e-5));
             assert!((front_offset.length() - tilted_offset.length()).abs() < 1e-5);
+        }
+    }
+
+    #[test]
+    fn keep_tilt_survives_switching_documents_in_both_layouts() {
+        for split in [false, true] {
+            let mut world = split_test_world();
+            world.re_layout();
+            if split {
+                world.split(Direction::Vertical, 1).unwrap();
+            }
+            world.look_current(CameraAdjustment::FitBoth);
+            world.toggle_camera_follow();
+            let (target, _) = world.camera.target_and_eye();
+            let tilt = Vec3::new(4.0, 3.0, 20.0);
+            world.camera_operation(CameraOperation::CangeTargetAndEye(
+                target.into(),
+                Vec3::from(target) + tilt,
+            ));
+
+            // クリックで別の文書に移るときと同じ経路
+            world.look_at(2, CameraAdjustment::NoCare);
+            assert_eq!(world.focus, 2);
+            // 分割中はもう一方の Pane との入れ替え、通常時は文書の切り替え
+            world.switch_model(if split { 1 } else { 0 }).unwrap();
+            world.apply_pending_layout();
+
+            let (target, eye) = world.camera.target_and_eye();
+            let offset = Vec3::from(eye) - Vec3::from(target);
+            assert!(offset.normalize().abs_diff_eq(tilt.normalize(), 1e-5));
         }
     }
 
