@@ -1,3 +1,5 @@
+# mise.toml の rust (version / components / targets) と必ず揃えること。
+# mise 経由では mise.toml 側が優先され、このファイルは mise を使わない rustup 利用者向け。
 [toolchain]
 channel = "1.100.1"
 targets = ["wasm32-unknown-unknown"]

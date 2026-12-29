@@ -1,4 +1,8 @@
 [tools]
+# Rust 本体。mr_boxington = true で cargo を mise ネイティブに mbx 経由で実行する。
+# mise が RUSTUP_TOOLCHAIN を設定すると rust-toolchain.toml は無視されるため、
+# version / components / targets は rust-toolchain.toml と必ず揃えること。
+rust = { version = "1.100.1", components = ["rustfmt", "clippy"], targets = ["wasm32-unknown-unknown"], mr_boxington = true }
 
 # sites 用に必要なツールのインストール
 "aqua:WebAssembly/binaryen" = "132"
@@ -7,16 +11,12 @@
 "cargo:cargo-bloat" = "0.12.1"
 "github:rui314/mold" = "3.1.0"
 
-# ビルドキャッシュ (https://github.com/jdx/mr-boxington)
+# ビルドキャッシュ (https://github.com/jdx/mr-boxington)。rust の mr_boxington オプションと併せて必要
 "mr-boxington" = "2.5.1"
-
-[vars]
-# タスクで使う cargo コマンド。mbx をやめる場合は "cargo" に戻す
-cargo = "mbx"
 
 [tasks.apng-build-sites]
 description = "apng 用のプロジェクトをビルドする"
-run = "{{vars.cargo}} build --target wasm32-unknown-unknown --release -p apng_gen"
+run = "cargo build --target wasm32-unknown-unknown --release -p apng_gen"
 
 [tasks.apng-bindgen-sites]
 description = "Run wasm-bindgen for apng"
@@ -25,7 +25,7 @@ depends = ["apng-build-sites"]
 
 [tasks.build-sites]
 description = "Showcase 用のプロジェクトをビルドする"
-run = "{{vars.cargo}} build --target wasm32-unknown-unknown --release -p showcase"
+run = "cargo build --target wasm32-unknown-unknown --release -p showcase"
 
 [tasks.bindgen-sites]
 description = "Run wasm-bindgen"
@@ -39,7 +39,7 @@ depends = ["bindgen-sites"]
 
 [tasks.pig-action-game-build-sites]
 description = "Build pig_action_game for sites"
-run = "{{vars.cargo}} build --target wasm32-unknown-unknown --release -p pig_action_game"
+run = "cargo build --target wasm32-unknown-unknown --release -p pig_action_game"
 
 [tasks.pig-action-game-bindgen-sites]
 description = "Run wasm-bindgen for pig_action_game"
@@ -62,78 +62,78 @@ depends = ["opt-sites"]
 
 [tasks.debug-kashikishi]
 description = "Run the kashikishi"
-run = "{{vars.cargo}} run --bin kashikishi"
+run = "cargo run --bin kashikishi"
 env = { RUST_LOG = "info" }
 
 [tasks.build-kashikishi-measure]
 description = "Build release version of the kashikishi and measure timings"
-run = "{{vars.cargo}} clean && {{vars.cargo}} build --bin kashikishi --release --timings"
+run = "cargo clean && cargo build --bin kashikishi --release --timings"
 env = { RUST_LOG = "info" }
 
 [tasks.kashikishi]
 description = "Run the kashikishi"
-run = "{{vars.cargo}} run --bin kashikishi --release"
+run = "cargo run --bin kashikishi --release"
 
 [tasks.clear-kashikishi-cache]
 description = "Clear the kashikishi cache"
-run = "{{vars.cargo}} run --bin kashikishi --release -- --clear-glyph-cache"
+run = "cargo run --bin kashikishi --release -- --clear-glyph-cache"
 
 [tasks.install-kashikishi]
 description = "Install the kashikishi"
-run = "{{vars.cargo}} install --path kashikishi"
+run = "cargo install --path kashikishi"
 
 [tasks.fmt]
 description = "Format the code"
-run = "{{vars.cargo}} fmt --all"
+run = "cargo fmt --all"
 
 [tasks.clippy]
 description = "Run clippy"
-run = "{{vars.cargo}} clippy --all -- -D clippy::all"
+run = "cargo clippy --all -- -D clippy::all"
 
 [tasks.clippy-tests]
 description = "Run clippy for test and examples"
-run = "{{vars.cargo}} clippy --tests --examples -- -D clippy::all"
+run = "cargo clippy --tests --examples -- -D clippy::all"
 
 [tasks.clippy-tests-fix]
 description = "Fix clippy error for test and examples"
-run = "{{vars.cargo}} clippy --tests --examples --fix"
+run = "cargo clippy --tests --examples --fix"
 
 [tasks.test]
 description = "Run tests"
-run = "{{vars.cargo}} test --all"
+run = "cargo test --all"
 
 [tasks.e2e]
 description = "Run kashikishi E2E scenarios (requires GPU)"
-run = "{{vars.cargo}} test -p kashikishi --test e2e_scenarios -- --ignored"
+run = "cargo test -p kashikishi --test e2e_scenarios -- --ignored"
 
 [tasks.e2e-headed]
 description = "Replay kashikishi E2E scenarios in a window to watch them (no comparison)"
-run = "{{vars.cargo}} test -p kashikishi --test e2e_scenarios -- --ignored --nocapture"
+run = "cargo test -p kashikishi --test e2e_scenarios -- --ignored --nocapture"
 env = { E2E_HEADED = "1" }
 
 [tasks.e2e-update]
 description = "Run kashikishi E2E scenarios and update expected snapshots"
-run = "{{vars.cargo}} test -p kashikishi --test e2e_scenarios -- --ignored"
+run = "cargo test -p kashikishi --test e2e_scenarios -- --ignored"
 env = { UPDATE_SNAPSHOTS = "1" }
 
 [tasks.e2e-select]
 description = "Select kashikishi E2E scenarios interactively and run them (requires GPU)"
-run = "{{vars.cargo}} test -p kashikishi --test e2e_scenarios -- --ignored"
+run = "cargo test -p kashikishi --test e2e_scenarios -- --ignored"
 env = { E2E_SELECT = "1" }
 
 [tasks.e2e-headed-select]
 description = "Select kashikishi E2E scenarios interactively and replay them in a window (no comparison)"
-run = "{{vars.cargo}} test -p kashikishi --test e2e_scenarios -- --ignored --nocapture"
+run = "cargo test -p kashikishi --test e2e_scenarios -- --ignored --nocapture"
 env = { E2E_HEADED = "1", E2E_SELECT = "1" }
 
 [tasks.e2e-update-select]
 description = "Select kashikishi E2E scenarios interactively and update their expected snapshots"
-run = "{{vars.cargo}} test -p kashikishi --test e2e_scenarios -- --ignored --nocapture"
+run = "cargo test -p kashikishi --test e2e_scenarios -- --ignored --nocapture"
 env = { UPDATE_SNAPSHOTS = "1", E2E_SELECT = "1" }
 
 [tasks.demo]
 description = "Replay the kashikishi introduction scenario in a window (for recording demo videos)"
-run = "{{vars.cargo}} run -p kashikishi -- test --scenario kashikishi/demo/introduction.jsonl --headed"
+run = "cargo run -p kashikishi -- test --scenario kashikishi/demo/introduction.jsonl --headed"
 
 [tasks.check]
 description = "Run checks"
@@ -142,4 +142,4 @@ run = [{ task = "fmt" }, { task = "clippy" }, { task = "clippy-tests" }]
 
 [tasks.check-bloat]
 description = "Check binary size with cargo bloat"
-run = "{{vars.cargo}} bloat --bin kashikishi --release --crates"
+run = "cargo bloat --bin kashikishi --release --crates"

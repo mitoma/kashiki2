@@ -7,13 +7,15 @@ Rust & WebGPU(wgpu)で開発されており、従来のテキストエディタ�
 
 ## テストと性能調査
 
-`mise r test` は Boxington (`mbx`) 経由で `cargo test --all` を実行します。
+`mise r test` は `cargo test --all` を実行します。`mise.toml` の `rust` に `mr_boxington = true` を設定しているため、
+`mise r` のタスクや `mise exec -- cargo` は mise ネイティブに Boxington (`mbx`) 経由で実行されます。
+`mise` を通さずに `cargo` を呼ぶと Boxington を経由しません。
 単体・結合テストと有効な doctest を含み、GPU が必要な ignored テストは別途実行します。
 コードを変更した際は `mise r check` も実行してください。
 
 ```powershell
 mise r test
-mise exec -- mbx test --workspace --doc  # 有効な doctest のみ実行
+mise exec -- cargo test --workspace --doc  # 有効な doctest のみ実行
 mise exec -- mbx analyze         # 直近ビルドの未キャッシュ原因・クリティカルパス
 mise exec -- mbx explain --last  # 再ビルドせず、直近のキャッシュミス・bypass を確認
 mise exec -- mbx stats --json    # キャッシュ統計（累積値）
@@ -23,7 +25,7 @@ doctest は `stroke_parser` に1件、`tagbase_memo` の README に2件あり、
 サンプルコードがコンパイルできることだけを検証し、実行はしません。
 doctest がない13クレートでは、空の検出処理を省くため `[lib] doctest = false` を設定しています。
 これらのクレートに doctest を追加するときは、その `Cargo.toml` の設定を削除または `true` に変更し、
-コードブロックを `no_run` にしたうえで `mise exec -- mbx test -p <クレート名> --doc` で確認してください。
+コードブロックを `no_run` にしたうえで `mise exec -- cargo test -p <クレート名> --doc` で確認してください。
 
 `stats` はテスト関数の実行時間ではなく、コンパイルキャッシュの統計です。
 変更前後の差分で読み、`analyze` と `explain --last` は調査したいビルドの直後に実行します。
@@ -37,9 +39,9 @@ PowerShell で全体時間を測る場合は、初回のビルドと変更なし
 ```powershell
 Measure-Command { mise r test *> $env:TEMP\kashikishi-test.log }
 # ビルドだけを測る（テストと doctest は実行しない）
-Measure-Command { mise exec -- mbx test --all --no-run *> $env:TEMP\kashikishi-test-build.log }
-# Boxington を明示的に呼ばない場合との比較
-Measure-Command { mise exec -- cargo test --all --no-run *> $env:TEMP\kashikishi-test-cargo.log }
+Measure-Command { mise exec -- cargo test --all --no-run *> $env:TEMP\kashikishi-test-build.log }
+# Boxington を経由しない場合との比較（rustup run はツールチェーンの cargo を直接呼ぶ）
+Measure-Command { mise exec -- rustup run 1.100.1 cargo test --all --no-run *> $env:TEMP\kashikishi-test-cargo.log }
 ```
 
 ### 2026-11-14 の Windows での調査
