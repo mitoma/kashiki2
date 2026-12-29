@@ -339,6 +339,66 @@ fn tag_filter_toggle_preserves_following_rows() {
 
 #[test]
 #[ignore = "GPU が必要なため `mise r e2e` で実行する"]
+fn editor_controls_overlay_changes_the_document_without_taking_focus() {
+    if std::env::var("E2E_HEADED").is_ok_and(|v| v == "1")
+        || std::env::var("E2E_SELECT").is_ok_and(|v| v == "1")
+    {
+        return;
+    }
+    let root = Path::new(env!("CARGO_TARGET_TMPDIR"))
+        .join(format!("editor_controls_{}", std::process::id()));
+    let scenario = root.join("scenario.jsonl");
+    let snapshots = root.join("snapshots");
+    std::fs::create_dir_all(&root).expect("create editor controls test directory");
+    std::fs::write(
+        &scenario,
+        r#"{"Command":["mode","tagbase","None"]}
+{"Command":["tagbase-memo","add-memo","None"]}
+{"ImeInput":"Panel test"}
+{"Command":["action_recorder","wait",{"Integer":1500}]}
+{"Command":["action_recorder","snapshot",{"String":"before"}]}
+{"Command":["kashikishi","toggle-editor-controls","None"]}
+{"Command":["action_recorder","wait",{"Integer":1500}]}
+{"Command":["action_recorder","snapshot",{"String":"open"}]}
+{"Command":["world","move-to-click",{"Point":[230.0,372.0]}]}
+{"Command":["world","move-to-click",{"Point":[342.0,468.0]}]}
+{"Command":["edit","buffer-last","None"]}
+{"ImeInput":"control-panel-focus"}
+{"Command":["action_recorder","wait",{"Integer":1500}]}
+{"Command":["action_recorder","snapshot",{"String":"changed"}]}
+{"Command":["world","move-to-click",{"Point":[342.0,324.0]}]}
+{"Command":["action_recorder","wait",{"Integer":1500}]}
+{"Command":["action_recorder","snapshot",{"String":"closed"}]}
+{"Command":["system","exit","None"]}
+"#,
+    )
+    .expect("write editor controls scenario");
+    run_scenario(&scenario, &snapshots, false, None).expect("run editor controls scenario");
+
+    let read = |name| std::fs::read_to_string(snapshots.join(format!("{name}.txt"))).unwrap();
+    assert_eq!(
+        read("before"),
+        read("open"),
+        "the panel must not take focus"
+    );
+    let changed = read("changed");
+    assert!(changed.contains("[0] TextEdit\n    direction: vertical"));
+    assert!(changed.contains("control-panel-focus"));
+    assert_eq!(changed, read("closed"));
+
+    let sample_button = |name| {
+        image::open(snapshots.join(format!("{name}.png")))
+            .unwrap()
+            .to_rgba8()
+            .get_pixel(327, 330)
+            .to_owned()
+    };
+    assert_ne!(sample_button("open"), sample_button("before"));
+    assert_ne!(sample_button("changed"), sample_button("closed"));
+}
+
+#[test]
+#[ignore = "GPU が必要なため `mise r e2e` で実行する"]
 fn closing_modal_fades_over_the_parent_modal() {
     if std::env::var("E2E_HEADED").is_ok_and(|v| v == "1")
         || std::env::var("E2E_SELECT").is_ok_and(|v| v == "1")

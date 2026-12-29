@@ -85,6 +85,7 @@ pub struct DefaultWorld {
     departing_models: Retiring<DepartingModel>,
     focus: usize,
     world_updated: bool,
+    camera_follow: bool,
     direction: Direction,
     layout: WorldLayout,
     split_panes: Option<[usize; 2]>,
@@ -111,6 +112,7 @@ impl DefaultWorld {
             departing_models: Retiring::default(),
             focus: 0,
             world_updated: true,
+            camera_follow: true,
             direction: Direction::Horizontal,
             layout: WorldLayout::Liner,
             split_panes: None,
@@ -122,6 +124,16 @@ impl DefaultWorld {
     // 現在フォーカスしているモデルのインデックスを返す
     pub fn focus(&self) -> usize {
         self.focus
+    }
+
+    fn apply_pending_layout(&mut self) {
+        if self.world_updated {
+            self.re_layout();
+            if self.camera_follow || self.has_modal() {
+                self.look_current(CameraAdjustment::NoCare);
+            }
+            self.world_updated = false;
+        }
     }
 
     /// 表示中のモデルとモーダルを全て退場させる。カメラとレイアウトは引き継ぐ
@@ -625,11 +637,7 @@ impl World for DefaultWorld {
         }
         self.departing_models.sweep(now_millis(), |_, _| {});
 
-        if self.world_updated {
-            self.re_layout();
-            self.look_current(CameraAdjustment::NoCare);
-            self.world_updated = false;
-        }
+        self.apply_pending_layout();
     }
 
     fn change_window_size(&mut self, window_size: WindowSize) {
@@ -693,6 +701,24 @@ impl World for DefaultWorld {
         self.world_updated = true;
         if let Some(model) = self.get_current_mut() {
             model.editor_operation(op);
+        }
+    }
+
+    fn text_edit_controls(&self) -> Option<super::TextEditControls> {
+        if self.has_modal() {
+            return None;
+        }
+        self.models.get(self.focus)?.text_edit_controls()
+    }
+
+    fn camera_follow(&self) -> bool {
+        self.camera_follow
+    }
+
+    fn toggle_camera_follow(&mut self) {
+        self.camera_follow = !self.camera_follow;
+        if self.camera_follow {
+            self.world_updated = true;
         }
     }
 
@@ -1262,6 +1288,24 @@ mod font_change_tests {
             world.add(Box::new(model));
         }
         world
+    }
+
+    #[test]
+    fn manual_camera_position_survives_edits_until_follow_is_enabled_again() {
+        let mut world = split_test_world();
+        world.look_current(CameraAdjustment::FitBoth);
+        world.toggle_camera_follow();
+        world.camera_operation(CameraOperation::CangeTargetAndEye(
+            Vec3::new(90.0, 0.0, 0.0),
+            Vec3::new(90.0, 0.0, 20.0),
+        ));
+        let manual_position = world.camera.target_and_eye();
+        world.editor_operation(&EditorOperation::InsertChar('!'));
+        world.apply_pending_layout();
+        assert_eq!(world.camera.target_and_eye(), manual_position);
+        world.toggle_camera_follow();
+        world.apply_pending_layout();
+        assert_ne!(world.camera.target_and_eye(), manual_position);
     }
 
     fn assert_split_fits(world: &DefaultWorld) {

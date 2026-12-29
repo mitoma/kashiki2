@@ -46,7 +46,10 @@ fn remove_current(_arg: &ActionArgument, _context: &UiContext, world: &mut dyn W
     let removed_model_type = world.remove_current();
     world.re_layout();
     match removed_model_type {
-        RemovedModelType::Modal => world.look_current(CameraAdjustment::NoCare),
+        RemovedModelType::Modal if world.camera_follow() || world.has_modal() => {
+            world.look_current(CameraAdjustment::NoCare)
+        }
+        RemovedModelType::Modal => {}
         // 分割が続く場合は直近のフィット方法を維持する
         RemovedModelType::Normal if matches!(world.layout(), WorldLayout::Split(_)) => {
             world.look_current(CameraAdjustment::NoCare)
@@ -132,6 +135,35 @@ fn back(_arg: &ActionArgument, _context: &UiContext, world: &mut dyn World) {
 world_processor!(WorldChangeDirection, "change-direction", change_direction);
 fn change_direction(_arg: &ActionArgument, _context: &UiContext, world: &mut dyn World) {
     world.model_operation(&ModelOperation::ChangeDirection(None));
+}
+
+world_processor!(
+    WorldToggleCameraFollow,
+    "toggle-camera-follow",
+    toggle_camera_follow
+);
+fn toggle_camera_follow(_arg: &ActionArgument, _context: &UiContext, world: &mut dyn World) {
+    if world.text_edit_controls().is_some() {
+        world.toggle_camera_follow();
+    }
+}
+
+world_processor!(
+    WorldIncreaseFontSize,
+    "increase-font-size",
+    increase_font_size
+);
+fn increase_font_size(_arg: &ActionArgument, _context: &UiContext, world: &mut dyn World) {
+    world.model_operation(&ModelOperation::IncreaseFontSize);
+}
+
+world_processor!(
+    WorldDecreaseFontSize,
+    "decrease-font-size",
+    decrease_font_size
+);
+fn decrease_font_size(_arg: &ActionArgument, _context: &UiContext, world: &mut dyn World) {
+    world.model_operation(&ModelOperation::DecreaseFontSize);
 }
 
 world_processor!(
