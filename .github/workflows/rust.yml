@@ -4,6 +4,9 @@ on: [push]
 
 env:
   CARGO_TERM_COLOR: always
+  # ジョブごとに必要なツールだけを install_args で入れるため、未インストールのツールを自動で入れない
+  MISE_TASK_RUN_AUTO_INSTALL: "false"
+  MISE_EXEC_AUTO_INSTALL: "false"
 
 jobs:
 
@@ -16,12 +19,16 @@ jobs:
           - target: x86_64-unknown-linux-gnu
             os: linux
             runs-on: ubuntu-latest
+            mise_tools: rust mr-boxington
           - target: x86_64-pc-windows-gnu
             os: windows
             runs-on: windows-latest
+            # ホスト (MSVC) 向けのビルドで .cargo/config.toml の mold-link.exe を使う
+            mise_tools: rust mr-boxington github:rui314/mold
           - target: aarch64-apple-darwin
             os: macos
             runs-on: macos-latest
+            mise_tools: rust mr-boxington
 
     runs-on: ${{ matrix.job.runs-on }}
 
@@ -31,9 +38,10 @@ jobs:
     steps:
       - uses: actions/checkout@v6
 
-      - name: Install mold for Windows MSVC
-        if: matrix.job.os == 'windows'
+      - name: Install tools with mise
         uses: jdx/mise-action@c722c743dbd892aaee8cd40b27c07c71f159aa28 # v5.7.0
+        with:
+          install_args: ${{ matrix.job.mise_tools }}
 
       - uses: mitoma/sver-actions/setup@v2
         with:
@@ -50,11 +58,7 @@ jobs:
         with:
           github_token: ${{ secrets.GITHUB_TOKEN }}
           phase: check-${{ matrix.job.target }}
-          command: |
-            cargo fmt --all -- --check
-            cargo clippy --tests --examples -- -D clippy::all
-            cargo build
-            cargo test
+          command: mise run ci
           cache_save_enable: true
           cache_key: ${{ matrix.job.target }}-cargo-${{ hashFiles('**/Cargo.lock') }}
           cache_restore-keys: ${{ matrix.job.target }}-cargo-
@@ -77,21 +81,26 @@ jobs:
           - target: x86_64-unknown-linux-gnu
             os: linux
             runs-on: ubuntu-latest
+            mise_tools: rust mr-boxington
           - target: x86_64-pc-windows-gnu
             os: windows
             runs-on: windows-latest
+            # ホスト (MSVC) 向けのビルドで .cargo/config.toml の mold-link.exe を使う
+            mise_tools: rust mr-boxington github:rui314/mold
           - target: aarch64-apple-darwin
             os: macos
             runs-on: macos-latest
+            mise_tools: rust mr-boxington
 
     runs-on: ${{ matrix.job.runs-on }}
 
     steps:
       - uses: actions/checkout@v6
 
-      - name: Install mold for Windows MSVC
-        if: matrix.job.os == 'windows'
+      - name: Install tools with mise
         uses: jdx/mise-action@c722c743dbd892aaee8cd40b27c07c71f159aa28 # v5.7.0
+        with:
+          install_args: ${{ matrix.job.mise_tools }}
 
       - uses: mitoma/sver-actions/setup@v2
         with:
@@ -109,9 +118,9 @@ jobs:
           github_token: ${{ secrets.GITHUB_TOKEN }}
           phase: artifact-${{ matrix.job.target }}
           command: |
-            rustup target add "${{ matrix.job.target }}"
+            mise exec -- rustup target add "${{ matrix.job.target }}"
             # release build for create artifact
-            cargo build --bin kashikishi --release --target=${{ matrix.job.target }}
+            mise run build-kashikishi-release --target=${{ matrix.job.target }}
             mkdir artifact
             cd artifact
             cp ../LICENSE .

@@ -1,7 +1,6 @@
 [tools]
-# Rust 本体。mr_boxington = true で cargo を mise ネイティブに mbx 経由で実行する。
-# mise が RUSTUP_TOOLCHAIN を設定すると rust-toolchain.toml は無視されるため、
-# version / components / targets は rust-toolchain.toml と必ず揃えること。
+# Rust ツールチェーン（rust-toolchain.toml は置かず、ここを唯一の定義とする）。
+# mr_boxington = true で cargo を mise ネイティブに mbx 経由で実行する。
 rust = { version = "1.100.1", components = ["rustfmt", "clippy"], targets = ["wasm32-unknown-unknown"], mr_boxington = true }
 
 # sites 用に必要なツールのインストール
@@ -70,6 +69,14 @@ description = "Build release version of the kashikishi and measure timings"
 run = "cargo clean && cargo build --bin kashikishi --release --timings"
 env = { RUST_LOG = "info" }
 
+[tasks.build]
+description = "Build all crates"
+run = "cargo build --all"
+
+[tasks.build-kashikishi-release]
+description = "Build release version of the kashikishi (extra args are passed to cargo, e.g. --target=...)"
+run = "cargo build --bin kashikishi --release"
+
 [tasks.kashikishi]
 description = "Run the kashikishi"
 run = "cargo run --bin kashikishi --release"
@@ -85,6 +92,10 @@ run = "cargo install --path kashikishi"
 [tasks.fmt]
 description = "Format the code"
 run = "cargo fmt --all"
+
+[tasks.fmt-check]
+description = "Check the code format"
+run = "cargo fmt --all -- --check"
 
 [tasks.clippy]
 description = "Run clippy"
@@ -139,6 +150,16 @@ run = "cargo run -p kashikishi -- test --scenario kashikishi/demo/introduction.j
 description = "Run checks"
 # cargo のビルドロックの取り合いを避けるため並行ではなく順番に実行する
 run = [{ task = "fmt" }, { task = "clippy" }, { task = "clippy-tests" }]
+
+[tasks.ci]
+description = "Run CI checks (format check, clippy, build, test)"
+run = [
+  { task = "fmt-check" },
+  { task = "clippy" },
+  { task = "clippy-tests" },
+  { task = "build" },
+  { task = "test" },
+]
 
 [tasks.check-bloat]
 description = "Check binary size with cargo bloat"

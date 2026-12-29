@@ -111,10 +111,13 @@ cargo install --git https://github.com/mitoma/kashiki2.git kashikishi
 
 ### リポジトリを clone して実行
 
+[mise](https://mise.jdx.dev/) で Rust ツールチェインとビルドキャッシュ（[mr-boxington](https://mr-boxington.jdx.dev/)）を管理しています。
+
 ```sh
 git clone https://github.com/mitoma/kashiki2.git
 cd kashiki2
-cargo run --bin kashikishi --release
+mise install
+mise r kashikishi
 ```
 
 #### Windows でのビルドの注意点
@@ -123,7 +126,7 @@ Windows x64 の MSVC ターゲットでは、[Cargo 設定](.cargo/config.toml)�
 Visual Studio 2022 の [Build Tools](https://visualstudio.microsoft.com/ja/downloads/)（「C++ によるデスクトップ開発」）と [mise](https://mise.jdx.dev/) を用意し、リポジトリのルートで次を実行してください。
 
 ```powershell
-mise install github:rui314/mold
+mise install
 mise exec -- cargo run --bin kashikishi --release
 ```
 

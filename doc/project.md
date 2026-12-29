@@ -41,7 +41,7 @@ Measure-Command { mise r test *> $env:TEMP\kashikishi-test.log }
 # ビルドだけを測る（テストと doctest は実行しない）
 Measure-Command { mise exec -- cargo test --all --no-run *> $env:TEMP\kashikishi-test-build.log }
 # Boxington を経由しない場合との比較（rustup run はツールチェーンの cargo を直接呼ぶ）
-Measure-Command { mise exec -- rustup run 1.100.1 cargo test --all --no-run *> $env:TEMP\kashikishi-test-cargo.log }
+Measure-Command { mise exec -- pwsh -NoProfile -c 'rustup run $env:RUSTUP_TOOLCHAIN cargo test --all --no-run' *> $env:TEMP\kashikishi-test-cargo.log }
 ```
 
 ### 2026-11-14 の Windows での調査
@@ -415,8 +415,8 @@ cargo test -p font_collector font_list_cache_timings -- --ignored --nocapture
 
 ### 設定ファイル
 - `Cargo.toml`: ワークスペース設定とメンバー定義
-- `rust-toolchain.toml`: Rustツールチェインバージョン固定
-- `mise.toml`、`mise.debug.toml`: 開発環境管理
+- `mise.toml`、`mise.debug.toml`: 開発環境管理。Rust ツールチェインのバージョン・コンポーネント・ターゲットも
+  `mise.toml` の `rust` で固定し、`rust-toolchain.toml` は置かない。ローカル・CI ともに `mise r` のタスク経由でビルドする
 
 ### スクリプト
 - `build-sites.sh`: サイトビルドスクリプト
