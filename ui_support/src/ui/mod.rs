@@ -13,7 +13,9 @@ mod view_element_state;
 use std::{cmp::Ordering, sync::mpsc::Receiver};
 
 pub use card::{Card, CardAnchor};
-pub use controls::{ControlClick, ControlRow, OverlayControls};
+pub use controls::{
+    Button, ControlClick, ControlRow, OverlayControls, Spinner, ToggleButton, WindowHeader,
+};
 pub use file_chooser::FileChooser;
 pub use select_option::SelectOption;
 pub use selectbox::SelectBox;
