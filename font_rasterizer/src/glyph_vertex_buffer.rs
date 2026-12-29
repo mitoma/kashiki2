@@ -68,7 +68,7 @@ impl GlyphVertexBuffer {
         &self,
         c: &char,
         direction: &Direction,
-    ) -> Option<&wgpu::BindGroup> {
+    ) -> Option<&[wgpu::BindGroup]> {
         if *direction == Direction::Vertical
             && let Some(info) = self
                 .vector_vertex_buffer
@@ -118,22 +118,22 @@ impl GlyphVertexBuffer {
 
         while let Some(GlyphVertex {
             c,
-            h_vertex,
-            v_vertex,
+            h_layers,
+            v_layers,
         }) = glyphs.pop()
         {
-            self.vector_vertex_buffer.append(
+            self.vector_vertex_buffer.append_layers(
                 device,
                 queue,
                 (c, Direction::Horizontal),
-                h_vertex,
+                h_layers,
             )?;
-            if let Some(v_vertex) = v_vertex {
-                self.vector_vertex_buffer.append(
+            if let Some(v_layers) = v_layers {
+                self.vector_vertex_buffer.append_layers(
                     device,
                     queue,
                     (c, Direction::Vertical),
-                    v_vertex,
+                    v_layers,
                 )?;
             }
             self.registerd_chars.insert(c);

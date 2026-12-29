@@ -400,7 +400,9 @@ struct WindfoilHeader {
     band_count: u32,
     band_height: f32,
     inverse_height: f32,
-    padding: u32,
+    // 1 ならカラーグリフのレイヤーで、インスタンスの色の代わりに layer_color で塗る。
+    has_layer_color: u32,
+    layer_color: vec4<f32>,
 };
 
 @group(1) @binding(0) var<storage, read> path_points: array<vec2<f32>>;
@@ -791,8 +793,13 @@ fn windfoil_color(input: WindfoilOutput, even_odd: bool) -> vec4<f32> {
     let magnitude = abs(winding);
     let parity = magnitude - 2.0 * floor(magnitude * 0.5);
     let coverage = select(min(magnitude, 1.0), 1.0 - abs(1.0 - parity), even_odd);
-    let alpha = coverage * input.color.a;
-    return vec4<f32>(input.color.rgb * alpha, alpha);
+    var color = input.color;
+    if path_header.has_layer_color != 0u {
+        // カラーグリフのレイヤー色。インスタンスの不透明度（フェードなど）は掛け合わせる。
+        color = vec4<f32>(path_header.layer_color.rgb, path_header.layer_color.a * input.color.a);
+    }
+    let alpha = coverage * color.a;
+    return vec4<f32>(color.rgb * alpha, alpha);
 }
 
 @fragment

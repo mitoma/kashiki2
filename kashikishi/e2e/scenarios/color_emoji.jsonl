@@ -1,0 +1,16 @@
+{"Command":["action_recorder","wait",{"Integer":1500}]}
+{"Command":["edit","return","None"]}
+{"Command":["action_recorder","wait",{"Integer":1500}]}
+{"ImeInput":"🐖🍣❤🌈🍎🔥😀👍"}
+{"Command":["action_recorder","wait",{"Integer":1500}]}
+{"Command":["action_recorder","snapshot",{"String":"01_monochrome"}]}
+{"Command":["system","change-emoji-font",{"String":"color"}]}
+{"Command":["action_recorder","wait",{"Integer":1500}]}
+{"Command":["action_recorder","snapshot",{"String":"02_color"}]}
+{"Command":["system","change-global-direction","None"]}
+{"Command":["action_recorder","wait",{"Integer":1500}]}
+{"Command":["action_recorder","snapshot",{"String":"03_color_vertical"}]}
+{"Command":["system","change-emoji-font",{"String":"monochrome"}]}
+{"Command":["action_recorder","wait",{"Integer":1500}]}
+{"Command":["action_recorder","snapshot",{"String":"04_monochrome_vertical"}]}
+{"Command":["system","exit","None"]}

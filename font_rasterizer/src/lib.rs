@@ -2,6 +2,7 @@ mod background_bind_group;
 mod buffer_upload;
 pub mod builtin_shader_art;
 pub mod char_width_calcurator;
+mod color_glyph;
 pub mod color_theme;
 pub mod context;
 mod debug_mode;

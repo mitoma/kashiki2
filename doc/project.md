@@ -403,7 +403,8 @@ cargo test -p font_collector font_list_cache_timings -- --ignored --nocapture
 ### fonts/
 - システムフォントの補完用フォントファイル
 - `BIZUDMincho-Regular.ttf`: BIZ UDMincho フォント
-- `NotoEmoji-Regular.ttf`: Noto Emoji フォント
+- `NotoEmoji-Regular.ttf`: Noto Emoji フォント (白黒の絵文字。既定)
+- `NotoColorEmoji-COLRv1.ttf`: Noto Color Emoji の COLRv1 版 (カラー絵文字。設定 `color_emoji` またはコマンド `system:change-emoji-font-ui` で切り替え)
 
 ### site/
 - **役割**: mdBook を使用したドキュメントサイト

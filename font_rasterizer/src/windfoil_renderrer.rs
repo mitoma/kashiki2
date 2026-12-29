@@ -270,8 +270,7 @@ impl RasterizerRenderrer {
                 pass.set_vertex_buffer(1, self.opaque_opacity_buffer.slice(..));
             }
             let mut last_batch_index = None;
-            for (paths, source, count, may_warp, batch_index) in &draws {
-                pass.set_bind_group(1, *paths, &[]);
+            for (layers, source, count, may_warp, batch_index) in &draws {
                 pass.set_vertex_buffer(0, source.slice(..));
                 if let Some(buffer) = &opacity_buffer
                     && last_batch_index != Some(*batch_index)
@@ -281,9 +280,13 @@ impl RasterizerRenderrer {
                     pass.set_vertex_buffer(1, buffer.slice(offset..offset + size));
                     last_batch_index = Some(*batch_index);
                 }
-                pass.draw(0..QUAD_VERTICES, 0..*count);
-                if *may_warp {
-                    pass.draw(QUAD_VERTICES..QUAD_VERTICES + WARP_MESH_VERTICES, 0..*count);
+                // カラーグリフはレイヤーを描画順に重ねる。インスタンスは全レイヤーで共通。
+                for paths in *layers {
+                    pass.set_bind_group(1, paths, &[]);
+                    pass.draw(0..QUAD_VERTICES, 0..*count);
+                    if *may_warp {
+                        pass.draw(QUAD_VERTICES..QUAD_VERTICES + WARP_MESH_VERTICES, 0..*count);
+                    }
                 }
             }
         }

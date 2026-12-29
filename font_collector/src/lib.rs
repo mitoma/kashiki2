@@ -17,21 +17,32 @@ pub struct FontData {
     pub index: u32,
 }
 
+/// 絵文字の描画に使うフォントの種類。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum EmojiStyle {
+    /// 白黒の絵文字フォント (Noto Emoji など)
+    #[default]
+    Monochrome,
+    /// カラー絵文字フォント (Noto Color Emoji の COLR 版など)
+    Color,
+}
+
 #[derive(Default)]
 pub struct FontRepository {
     font_collector: FontCollector,
     primary_font: Option<FontData>,
     ascii_override_font: Option<FontData>,
     fallback_fonts: Vec<FontData>,
+    monochrome_emoji_font: Option<FontData>,
+    color_emoji_font: Option<FontData>,
+    emoji_style: EmojiStyle,
 }
 
 impl FontRepository {
     pub fn new(font_collector: FontCollector) -> Self {
         Self {
             font_collector,
-            primary_font: None,
-            ascii_override_font: None,
-            fallback_fonts: Vec::new(),
+            ..Default::default()
         }
     }
 
@@ -44,7 +55,36 @@ impl FontRepository {
         for fallback_font in &self.fallback_fonts {
             fonts.push(fallback_font.clone());
         }
+        if let Some(font) = self.emoji_font() {
+            fonts.push(font.clone());
+        }
         fonts
+    }
+
+    /// 選択中の絵文字フォント。選択した種類のフォントが無ければもう一方を使う。
+    fn emoji_font(&self) -> Option<&FontData> {
+        let (selected, other) = match self.emoji_style {
+            EmojiStyle::Monochrome => (&self.monochrome_emoji_font, &self.color_emoji_font),
+            EmojiStyle::Color => (&self.color_emoji_font, &self.monochrome_emoji_font),
+        };
+        selected.as_ref().or(other.as_ref())
+    }
+
+    /// 絵文字フォントを登録する。絵文字フォントは他の全フォールバックフォントの後に使われる。
+    pub fn set_emoji_font_from_binary(&mut self, style: EmojiStyle, data: Vec<u8>) {
+        let font_data = self.font_collector.convert_font(data, None);
+        match style {
+            EmojiStyle::Monochrome => self.monochrome_emoji_font = font_data,
+            EmojiStyle::Color => self.color_emoji_font = font_data,
+        }
+    }
+
+    pub fn set_emoji_style(&mut self, style: EmojiStyle) {
+        self.emoji_style = style;
+    }
+
+    pub fn emoji_style(&self) -> EmojiStyle {
+        self.emoji_style
     }
 
     pub fn set_primary_font(&mut self, font_name: &str) {
@@ -92,6 +132,7 @@ impl FontRepository {
         self.primary_font
             .iter()
             .chain(self.fallback_fonts.iter())
+            .chain(self.emoji_font())
             .map(|font| font.font_name.as_str())
             .collect()
     }
@@ -363,8 +404,8 @@ mod tests {
         let font_names = collector.list_font_names();
         assert_eq!(
             font_names.len(),
-            2,
-            "There should be 2 fonts in the custom path"
+            3,
+            "There should be 3 fonts in the custom path"
         );
     }
 
@@ -376,6 +417,35 @@ mod tests {
             font_names.is_empty(),
             "Font names should be empty when no fonts are found"
         );
+    }
+
+    #[test]
+    fn emoji_font_follows_style_after_fallbacks() {
+        let mut repository = FontRepository::new(FontCollector::default());
+        repository.add_fallback_font_from_binary(
+            std::fs::read("../fonts/BIZUDMincho-Regular.ttf").unwrap(),
+            None,
+        );
+        repository.set_emoji_font_from_binary(
+            EmojiStyle::Monochrome,
+            std::fs::read("../fonts/NotoEmoji-Regular.ttf").unwrap(),
+        );
+        let monochrome = repository.font_names().last().unwrap().to_string();
+        // カラー絵文字フォントが無ければ白黒のものを使う
+        repository.set_emoji_style(EmojiStyle::Color);
+        assert_eq!(repository.font_names().last().unwrap(), &monochrome);
+
+        repository.set_emoji_font_from_binary(
+            EmojiStyle::Color,
+            std::fs::read("../fonts/NotoColorEmoji-COLRv1.ttf").unwrap(),
+        );
+        let names = repository.font_names();
+        assert_eq!(names.len(), 2);
+        assert_ne!(names[1], monochrome);
+        assert_eq!(repository.get_fonts().len(), 2);
+
+        repository.set_emoji_style(EmojiStyle::Monochrome);
+        assert_eq!(repository.font_names()[1], monochrome);
     }
 
     #[test]

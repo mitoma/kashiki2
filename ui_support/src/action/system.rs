@@ -6,6 +6,7 @@ use std::{
 use log::info;
 use stroke_parser::{Action, ActionArgument, CommandName, CommandNamespace};
 
+use font_collector::EmojiStyle;
 use font_rasterizer::{
     color_theme::ColorTheme, context::WindowSize, rasterizer_renderrer::OutlineFillRule,
 };
@@ -614,6 +615,97 @@ impl ActionProcessor for SystemChangeAsciiFont {
             InputResult::ChangeAsciiOverrideFont(Some(font_name.clone()))
         } else {
             InputResult::ChangeAsciiOverrideFont(None)
+        }
+    }
+}
+
+pub struct SystemChangeEmojiFontUi;
+impl ActionProcessor for SystemChangeEmojiFontUi {
+    fn namespace(&self) -> CommandNamespace {
+        "system".into()
+    }
+
+    fn name(&self) -> CommandName {
+        "change-emoji-font-ui".into()
+    }
+
+    fn process(
+        &self,
+        _arg: &ActionArgument,
+        context: &UiContext,
+        world: &mut dyn World,
+    ) -> InputResult {
+        let options = [
+            ("白黒の絵文字", EmojiStyle::Monochrome),
+            ("カラーの絵文字", EmojiStyle::Color),
+        ]
+        .into_iter()
+        .map(|(label, style)| {
+            SelectOption::new(
+                label.to_string(),
+                Action::new_command_with_argument(
+                    "system",
+                    "change-emoji-font",
+                    emoji_style_name(style),
+                ),
+            )
+        })
+        .collect();
+        let model = SelectBox::new_without_action_name(
+            context,
+            "絵文字フォントを選択してください".to_string(),
+            options,
+            None,
+        );
+        context.register_string(model.to_string());
+        world.add_modal(Box::new(model));
+        world.re_layout();
+        world.look_modal(CameraAdjustment::FitBoth);
+
+        InputResult::InputConsumed
+    }
+}
+
+pub fn emoji_style_name(style: EmojiStyle) -> &'static str {
+    match style {
+        EmojiStyle::Monochrome => "monochrome",
+        EmojiStyle::Color => "color",
+    }
+}
+
+pub fn emoji_style_from_name(name: &str) -> Option<EmojiStyle> {
+    match name {
+        "monochrome" => Some(EmojiStyle::Monochrome),
+        "color" => Some(EmojiStyle::Color),
+        _ => None,
+    }
+}
+
+pub struct SystemChangeEmojiFont;
+impl ActionProcessor for SystemChangeEmojiFont {
+    fn namespace(&self) -> CommandNamespace {
+        "system".into()
+    }
+
+    fn name(&self) -> CommandName {
+        "change-emoji-font".into()
+    }
+
+    fn process(
+        &self,
+        arg: &ActionArgument,
+        _context: &UiContext,
+        _world: &mut dyn World,
+    ) -> InputResult {
+        match arg {
+            ActionArgument::String(name) => match emoji_style_from_name(name) {
+                Some(style) => InputResult::ChangeEmojiStyle(style),
+                None => {
+                    log::warn!("不明な絵文字フォントの種類です: {name}");
+                    InputResult::Noop
+                }
+            },
+            _ => InputResult::Noop,
         }
     }
 }

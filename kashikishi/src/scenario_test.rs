@@ -20,7 +20,7 @@ use ui_support::{
 };
 use web_time::Duration;
 
-use crate::{EMOJI_FONT_DATA, FONT_DATA, KashikishiCallback, kashikishi_config::KashikishiConfig};
+use crate::{FONT_DATA, KashikishiCallback, add_emoji_fonts, kashikishi_config::KashikishiConfig};
 
 const EXIT_SCENARIO_ERROR: u8 = 1;
 const EXIT_TIMEOUT: u8 = 2;
@@ -223,7 +223,7 @@ fn run_scenario(test_args: &TestArgs) -> Result<ScenarioOutcome, ScenarioError> 
     // 環境によって字形が変わらないように埋め込みフォントだけを使う
     let mut font_repository = FontRepository::new(FontCollector::default());
     font_repository.add_fallback_font_from_binary(FONT_DATA.to_vec(), None);
-    font_repository.add_fallback_font_from_binary(EMOJI_FONT_DATA.to_vec(), None);
+    add_emoji_fonts(&mut font_repository, config.color_emoji);
 
     // どちらの時計も 0 から始まるので、記録の基準時刻も 0 にする
     font_rasterizer::time::set_clock_mode(if test_args.headed {

@@ -59,6 +59,9 @@ related_pages:
 - `StraightenOutlineBuilder` は glyph のアウトラインをサブパス単位で蓄積し、ほぼ直線の quad / line の連続を 1 本の line に簡約してから `VectorVertexBuilder` へ渡す
 - `VectorVertexBuilder` は close 時にサブパスごとの中心点を origin として生成し、デフォルトでは最小角を最大化する中心点探索を使う
 - GPU には曲線・水平バンド情報を登録し、Legacy 用の頂点/インデックスバッファは生成しない
+- カラー絵文字 (COLR) は「輪郭 + 単色」のレイヤー列に平坦化し、レイヤーごとに Windfoil の bind group を作って同じインスタンスバッファで draw を重ねる。レイヤー色は `WindfoilHeader` に持ち、色なしレイヤー (通常の文字や前景色指定) はインスタンス色で塗る。COLRv1 のグラデーションはストップ色の平均で近似する
+- レイヤーごとにアルファを掛けるため、半透明時は下のレイヤーが透けて見える。隣接レイヤーの境界では AA の縁にわずかな隙間 (conflation) が出ることがある
+- 書記素クラスタ (ZWJ 結合・肌色・国旗・VS16) は未対応で、グリフは `char` 単位のまま
 - Legacy の overlap/outline shader と描画方式の選択 UI/API は廃止した。旧設定の `rendering_backend` は無視する
 - `ttf_overlap_remover` は even-odd 前提の描画で元の non-zero 輪郭を再現するための前処理として存在する
 - shader art は screen 前段の背景描画を差し替える別系統のパイプラインで、文字ラスタライズ本体とは独立している
