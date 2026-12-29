@@ -107,7 +107,12 @@ impl Camera {
     }
 
     pub(crate) fn up_direction(&self) -> Vec3 {
-        Vec3::from_array(self.up.last())
+        let view_direction =
+            (Vec3::from_array(self.target.last()) - Vec3::from_array(self.eye.last())).normalize();
+        let right = view_direction
+            .cross(Vec3::from_array(self.up.last()))
+            .normalize();
+        right.cross(view_direction)
     }
 }
 
@@ -352,7 +357,7 @@ impl CameraController {
             CameraAdjustment::NoCare => forward_mag,
         };
 
-        let target_position: Vec3 = {
+        let mut target_position: Vec3 = {
             // A-2改善: X/Y軸ごとに連続補間しつつ、可能なら片側エッジを画面内に残す。
             let visible_half_height = size * tan_half_fovy;
             let visible_half_width = visible_half_height * aspect;
@@ -439,9 +444,36 @@ impl CameraController {
         let (view_direction, up) = tilt
             .map(|tilt| tilt.in_world(rotation))
             .unwrap_or((rotation * -normal, rotation * Vec3::Y));
-        let camera_position = target_position - view_direction * size;
+        let view_direction = view_direction.normalize();
+        let camera_right = view_direction.cross(up).normalize();
+        let camera_up = camera_right.cross(view_direction);
+        let focus_offset = focus_position - target_position;
+        let focus_depth_offset = focus_offset.dot(view_direction);
+        let camera_distance = size.max(camera.znear + 0.01 - focus_depth_offset);
+        let focus_depth = camera_distance + focus_depth_offset;
+        let visible_half_height = focus_depth * tan_half_fovy;
+        let visible_half_width = visible_half_height * aspect;
+        let horizontal_offset = focus_offset.dot(camera_right);
+        let vertical_offset = focus_offset.dot(camera_up);
+        target_position += camera_right
+            * if horizontal_offset > visible_half_width {
+                horizontal_offset - visible_half_width
+            } else if horizontal_offset < -visible_half_width {
+                horizontal_offset + visible_half_width
+            } else {
+                0.0
+            };
+        target_position += camera_up
+            * if vertical_offset > visible_half_height {
+                vertical_offset - visible_half_height
+            } else if vertical_offset < -visible_half_height {
+                vertical_offset + visible_half_height
+            } else {
+                0.0
+            };
+        let camera_position = target_position - view_direction * camera_distance;
 
-        camera.up.update(up.into());
+        camera.up.update(camera_up.into());
         camera.target.update(target_position.into());
         camera.eye.update(camera_position.into());
     }
@@ -450,6 +482,49 @@ impl CameraController {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tilted_camera_keeps_focus_inside_the_view() {
+        let mut camera = Camera::new(
+            [20.0, 0.0, 0.0].into(),
+            [0.0, 0.0, 0.0].into(),
+            [0.0, 1.0, 0.0].into(),
+            4.0 / 3.0,
+            45.0,
+            0.1,
+            1000.0,
+        );
+        let controller = CameraController::new(5.0);
+        let focus = Vec3::new(0.0, 40.0, 0.0);
+        let tilt = CameraTilt::relative_to(&camera, Quat::IDENTITY);
+
+        controller.look_at_geometry(
+            &mut camera,
+            (10.0, 10.0),
+            (100.0, 100.0),
+            Vec3::ZERO,
+            focus,
+            Quat::IDENTITY,
+            CameraAdjustment::NoCare,
+            Some(tilt),
+        );
+
+        let (target, eye) = camera.target_and_eye();
+        let settled_camera = Camera::new(
+            eye.into(),
+            target.into(),
+            camera.up_direction().to_array().into(),
+            camera.aspect(),
+            camera.fovy,
+            camera.znear,
+            camera.zfar,
+        );
+        let clip = settled_camera.build_view_projection_matrix() * focus.extend(1.0);
+        let ndc = clip.truncate() / clip.w;
+        assert!(ndc.x.abs() <= 0.901, "horizontal position: {ndc:?}");
+        assert!(ndc.y.abs() <= 0.901, "vertical position: {ndc:?}");
+        assert!(clip.w > camera.znear);
+    }
 
     #[test]
     fn view_depth_uses_view_direction_not_euclidean_distance() {
