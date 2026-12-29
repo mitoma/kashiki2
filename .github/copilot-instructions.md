@@ -22,7 +22,8 @@
 
 ## 機能開発フロー
 
-機能開発を始める際は [`doc/ai-agent/workflows/feature-dev.md`](doc/ai-agent/workflows/feature-dev.md) のフローに従ってください。
+機能開発を始める際は [`doc/ai-agent/workflows/agent-development.md`](../doc/ai-agent/workflows/agent-development.md) のフローに従ってください。  
+タスクごとに worktree（またはブランチ）で作業し、エージェントがコミットして Pull Request で開発者に引き渡します。
 
 ## コーディング規約
 
