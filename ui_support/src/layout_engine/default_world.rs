@@ -86,6 +86,7 @@ pub struct DefaultWorld {
     focus: usize,
     world_updated: bool,
     camera_follow: bool,
+    camera_tilt_keep: bool,
     direction: Direction,
     layout: WorldLayout,
     split_panes: Option<[usize; 2]>,
@@ -113,6 +114,7 @@ impl DefaultWorld {
             focus: 0,
             world_updated: true,
             camera_follow: true,
+            camera_tilt_keep: false,
             direction: Direction::Horizontal,
             layout: WorldLayout::Liner,
             split_panes: None,
@@ -259,6 +261,7 @@ impl DefaultWorld {
             focus_position,
             Quat::IDENTITY,
             adjustment,
+            self.camera_tilt_keep,
         );
         self.camera_controller.update_camera(&mut self.camera);
     }
@@ -553,8 +556,12 @@ impl World for DefaultWorld {
             return;
         };
         self.focus = model_index;
-        self.camera_controller
-            .look_at(&mut self.camera, model.as_ref(), adjustment);
+        self.camera_controller.look_at_with_tilt(
+            &mut self.camera,
+            model.as_ref(),
+            adjustment,
+            self.camera_tilt_keep,
+        );
         self.camera_controller.update_camera(&mut self.camera);
     }
 
@@ -562,8 +569,12 @@ impl World for DefaultWorld {
         let Some(modal) = self.modal_models.last() else {
             return;
         };
-        self.camera_controller
-            .look_at(&mut self.camera, modal.model.as_ref(), adjustment);
+        self.camera_controller.look_at_with_tilt(
+            &mut self.camera,
+            modal.model.as_ref(),
+            adjustment,
+            self.camera_tilt_keep,
+        );
         self.camera_controller.update_camera(&mut self.camera);
     }
 
@@ -718,6 +729,17 @@ impl World for DefaultWorld {
     fn toggle_camera_follow(&mut self) {
         self.camera_follow = !self.camera_follow;
         if self.camera_follow {
+            self.world_updated = true;
+        }
+    }
+
+    fn camera_tilt_keep(&self) -> bool {
+        self.camera_tilt_keep
+    }
+
+    fn toggle_camera_tilt_keep(&mut self) {
+        self.camera_tilt_keep = !self.camera_tilt_keep;
+        if !self.camera_tilt_keep && self.camera_follow {
             self.world_updated = true;
         }
     }
@@ -1306,6 +1328,32 @@ mod font_change_tests {
         world.toggle_camera_follow();
         world.apply_pending_layout();
         assert_ne!(world.camera.target_and_eye(), manual_position);
+    }
+
+    #[test]
+    fn camera_tilt_can_be_preserved_while_following_edits() {
+        let mut world = split_test_world();
+        world.look_current(CameraAdjustment::FitBoth);
+        world.toggle_camera_tilt_keep();
+        world.camera_operation(CameraOperation::CangeTargetAndEye(
+            Vec3::new(90.0, 0.0, 0.0),
+            Vec3::new(95.0, 3.0, 20.0),
+        ));
+        let (target, eye) = world.camera.target_and_eye();
+        let manual_direction = (Vec3::from_array(target) - Vec3::from_array(eye)).normalize();
+
+        world.editor_operation(&EditorOperation::InsertChar('!'));
+        world.apply_pending_layout();
+
+        let (target, eye) = world.camera.target_and_eye();
+        let followed_direction = (Vec3::from_array(target) - Vec3::from_array(eye)).normalize();
+        assert!(manual_direction.distance(followed_direction) < 1e-5);
+
+        world.toggle_camera_tilt_keep();
+        world.apply_pending_layout();
+        let (target, eye) = world.camera.target_and_eye();
+        let aligned_direction = (Vec3::from_array(target) - Vec3::from_array(eye)).normalize();
+        assert!(manual_direction.distance(aligned_direction) > 1e-3);
     }
 
     fn assert_split_fits(world: &DefaultWorld) {

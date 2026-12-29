@@ -149,6 +149,17 @@ fn toggle_camera_follow(_arg: &ActionArgument, _context: &UiContext, world: &mut
 }
 
 world_processor!(
+    WorldToggleCameraTiltKeep,
+    "toggle-camera-tilt-keep",
+    toggle_camera_tilt_keep
+);
+fn toggle_camera_tilt_keep(_arg: &ActionArgument, _context: &UiContext, world: &mut dyn World) {
+    if world.text_edit_controls().is_some() {
+        world.toggle_camera_tilt_keep();
+    }
+}
+
+world_processor!(
     WorldIncreaseFontSize,
     "increase-font-size",
     increase_font_size

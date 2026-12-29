@@ -262,6 +262,16 @@ impl CameraController {
     }
 
     pub fn look_at(&self, camera: &mut Camera, target: &dyn Model, adjustment: CameraAdjustment) {
+        self.look_at_with_tilt(camera, target, adjustment, false);
+    }
+
+    pub(crate) fn look_at_with_tilt(
+        &self,
+        camera: &mut Camera,
+        target: &dyn Model,
+        adjustment: CameraAdjustment,
+        keep_tilt: bool,
+    ) {
         self.look_at_geometry(
             camera,
             target.bound(),
@@ -270,6 +280,7 @@ impl CameraController {
             target.focus_position(),
             target.rotation(),
             adjustment,
+            keep_tilt,
         );
     }
 
@@ -284,6 +295,7 @@ impl CameraController {
         focus_position: Vec3,
         rotation: Quat,
         adjustment: CameraAdjustment,
+        keep_tilt: bool,
     ) {
         let forward_mag = {
             let forward = Vec3::from(camera.target.last()) - Vec3::from(camera.eye.last());
@@ -395,10 +407,17 @@ impl CameraController {
             )
         };
 
-        let camera_position = target_position + (rotation * normal * (size));
+        let view_direction = if keep_tilt {
+            (Vec3::from(camera.target.last()) - Vec3::from(camera.eye.last())).normalize_or_zero()
+        } else {
+            rotation * -normal
+        };
+        let camera_position = target_position - view_direction * size;
 
-        let up = rotation * Vec3::Y;
-        camera.up.update([up.x, up.y, up.z]);
+        if !keep_tilt {
+            let up = rotation * Vec3::Y;
+            camera.up.update([up.x, up.y, up.z]);
+        }
         camera.target.update(target_position.into());
         camera.eye.update(camera_position.into());
     }

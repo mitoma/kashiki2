@@ -361,7 +361,7 @@ fn editor_controls_overlay_changes_the_document_without_taking_focus() {
 {"Command":["action_recorder","wait",{"Integer":1500}]}
 {"Command":["action_recorder","snapshot",{"String":"open"}]}
 {"Command":["world","move-to-click",{"Point":[599.0,92.0]}]}
-{"Command":["world","move-to-click",{"Point":[741.0,197.0]}]}
+{"Command":["world","move-to-click",{"Point":[741.0,245.0]}]}
 {"Command":["edit","buffer-last","None"]}
 {"ImeInput":"control-panel-focus"}
 {"Command":["action_recorder","wait",{"Integer":1500}]}
@@ -397,7 +397,7 @@ fn editor_controls_overlay_changes_the_document_without_taking_focus() {
 
     // パネル内で、背後の文書が背景色に近づきつつも残ることを確認する。
     let background = before.get_pixel(0, 0)[1];
-    let attenuated_pixels = (12..316)
+    let attenuated_pixels = (12..364)
         .flat_map(|y| (412..788).map(move |x| (x, y)))
         .filter(|&(x, y)| {
             let source = before.get_pixel(x, y)[1].abs_diff(background);
@@ -419,7 +419,7 @@ fn editor_controls_overlay_changes_the_document_without_taking_focus() {
     }
 
     // 800×600 の画面で、ボタンや文字と重ならない位置から枠の四辺を確認する。
-    for (x, y) in [(411, 149), (786, 149), (519, 12), (519, 316)] {
+    for (x, y) in [(411, 173), (786, 173), (519, 12), (519, 364)] {
         let border = open.get_pixel(x, y);
         assert_ne!(border, before.get_pixel(x, y), "border at ({x}, {y})");
         assert_eq!(

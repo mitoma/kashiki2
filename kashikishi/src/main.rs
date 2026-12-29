@@ -480,7 +480,7 @@ impl SimpleStateCallback for KashikishiCallback {
             let world = self.world.get();
             world
                 .text_edit_controls()
-                .map(|settings| (settings, world.camera_follow()))
+                .map(|settings| (settings, world.camera_follow(), world.camera_tilt_keep()))
         } else {
             None
         };

@@ -15,7 +15,7 @@ fn toggle_panel_action() -> Action {
 #[derive(Default)]
 pub(crate) struct EditorControls {
     visible: bool,
-    panel: Option<((TextEditControls, bool), OverlayControls)>,
+    panel: Option<((TextEditControls, bool, bool), OverlayControls)>,
 }
 
 impl EditorControls {
@@ -30,16 +30,20 @@ impl EditorControls {
         self.panel = None;
     }
 
-    pub(crate) fn update(&mut self, context: &UiContext, state: Option<(TextEditControls, bool)>) {
+    pub(crate) fn update(
+        &mut self,
+        context: &UiContext,
+        state: Option<(TextEditControls, bool, bool)>,
+    ) {
         let Some(state) = state.filter(|_| self.visible) else {
             self.clear();
             return;
         };
         let (shown, controls) = self
             .panel
-            .get_or_insert_with(|| (state, panel(state.0, state.1)));
+            .get_or_insert_with(|| (state, panel(state.0, state.1, state.2)));
         if *shown != state {
-            controls.replace_rows(panel(state.0, state.1));
+            controls.replace_rows(panel(state.0, state.1, state.2));
             *shown = state;
         }
         controls.update(context);
@@ -56,7 +60,7 @@ impl EditorControls {
     }
 }
 
-fn panel(state: TextEditControls, camera_follow: bool) -> OverlayControls {
+fn panel(state: TextEditControls, camera_follow: bool, camera_tilt_keep: bool) -> OverlayControls {
     let world = |name| Action::new_command("world", name);
     let direction = match state.direction {
         Direction::Horizontal => "横書き",
@@ -69,6 +73,12 @@ fn panel(state: TextEditControls, camera_follow: bool) -> OverlayControls {
             "カメラ追従",
             if camera_follow { "オン" } else { "オフ" },
             world("toggle-camera-follow"),
+        )
+        .into(),
+        ToggleButton::new(
+            "カメラ傾き維持",
+            if camera_tilt_keep { "オン" } else { "オフ" },
+            world("toggle-camera-tilt-keep"),
         )
         .into(),
         Spinner::new(
