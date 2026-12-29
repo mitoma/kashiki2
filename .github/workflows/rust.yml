@@ -21,7 +21,7 @@ jobs:
           - target: x86_64-unknown-linux-gnu
             os: linux
             runs-on: ubuntu-latest
-            mise_tools: rust mr-boxington
+            mise_tools: rust mr-boxington github:rui314/mold
           - target: x86_64-pc-windows-gnu
             os: windows
             runs-on: windows-latest
@@ -30,7 +30,7 @@ jobs:
           - target: aarch64-apple-darwin
             os: macos
             runs-on: macos-latest
-            mise_tools: rust mr-boxington
+            mise_tools: rust mr-boxington github:rui314/mold
 
     runs-on: ${{ matrix.job.runs-on }}
 
@@ -83,7 +83,7 @@ jobs:
           - target: x86_64-unknown-linux-gnu
             os: linux
             runs-on: ubuntu-latest
-            mise_tools: rust mr-boxington
+            mise_tools: rust mr-boxington github:rui314/mold
           - target: x86_64-pc-windows-gnu
             os: windows
             runs-on: windows-latest
@@ -92,7 +92,7 @@ jobs:
           - target: aarch64-apple-darwin
             os: macos
             runs-on: macos-latest
-            mise_tools: rust mr-boxington
+            mise_tools: rust mr-boxington github:rui314/mold
 
     runs-on: ${{ matrix.job.runs-on }}
 

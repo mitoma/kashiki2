@@ -120,6 +120,12 @@ mise install
 mise r kashikishi
 ```
 
+#### mold linker
+
+Windows、Linux、macOS では、[Cargo 設定](.cargo/config.toml)で mold をリンクに使用しています。
+`mise install` により、各 OS に対応した mold がインストールされます。
+`mise exec` を使わずに `cargo` を実行する場合は、mold が `PATH` 上に必要です。
+
 #### Windows でのビルドの注意点
 
 Windows x64 の MSVC ターゲットでは、[Cargo 設定](.cargo/config.toml)で `mold-link.exe` を指定しています。
@@ -129,8 +135,6 @@ Visual Studio 2022 の [Build Tools](https://visualstudio.microsoft.com/ja/downl
 mise install
 mise exec -- cargo run --bin kashikishi --release
 ```
-
-`mise exec` を使わずに `cargo` を実行する場合は、`mold-link.exe` が `PATH` 上に必要です。
 
 #### Linux でのビルドの注意点
 
