@@ -14,7 +14,7 @@ use web_time::Duration;
 use crate::ui_context::UiContext;
 
 use crate::{
-    camera::{Camera, CameraAdjustment, CameraController, CameraOperation},
+    camera::{Camera, CameraAdjustment, CameraController, CameraOperation, CameraTilt},
     layout_engine::{
         ClickQuery, DebugModelNode, Model, ModelOperation, ModelOperationResult, ModelRenderBatch,
         ModelSurfaceStyle, SplitError, SwitchModelError, World, world::RemovedModelType,
@@ -86,6 +86,7 @@ pub struct DefaultWorld {
     focus: usize,
     world_updated: bool,
     camera_follow: bool,
+    camera_tilt: Option<CameraTilt>,
     direction: Direction,
     layout: WorldLayout,
     split_panes: Option<[usize; 2]>,
@@ -113,6 +114,7 @@ impl DefaultWorld {
             focus: 0,
             world_updated: true,
             camera_follow: true,
+            camera_tilt: None,
             direction: Direction::Horizontal,
             layout: WorldLayout::Liner,
             split_panes: None,
@@ -124,6 +126,13 @@ impl DefaultWorld {
     // 現在フォーカスしているモデルのインデックスを返す
     pub fn focus(&self) -> usize {
         self.focus
+    }
+
+    fn active_model_rotation(&self) -> Option<Quat> {
+        self.modal_models
+            .last()
+            .map(|modal| modal.model.rotation())
+            .or_else(|| self.models.get(self.focus).map(|model| model.rotation()))
     }
 
     fn apply_pending_layout(&mut self) {
@@ -251,14 +260,18 @@ impl DefaultWorld {
     ) {
         // 画面からはみ出す方向はフォーカス中の文書のカーソルに追従させる
         let focus_position = self.models[self.focus].focus_position();
+        let rotation = self
+            .camera_tilt
+            .map_or(Quat::IDENTITY, |_| self.models[self.focus].rotation());
         self.camera_controller.look_at_geometry(
             &mut self.camera,
             fit_bound,
             anchor_bound,
             center,
             focus_position,
-            Quat::IDENTITY,
+            rotation,
             adjustment,
+            self.camera_tilt,
         );
         self.camera_controller.update_camera(&mut self.camera);
     }
@@ -553,8 +566,12 @@ impl World for DefaultWorld {
             return;
         };
         self.focus = model_index;
-        self.camera_controller
-            .look_at(&mut self.camera, model.as_ref(), adjustment);
+        self.camera_controller.look_at_with_tilt(
+            &mut self.camera,
+            model.as_ref(),
+            adjustment,
+            self.camera_tilt,
+        );
         self.camera_controller.update_camera(&mut self.camera);
     }
 
@@ -562,8 +579,12 @@ impl World for DefaultWorld {
         let Some(modal) = self.modal_models.last() else {
             return;
         };
-        self.camera_controller
-            .look_at(&mut self.camera, modal.model.as_ref(), adjustment);
+        self.camera_controller.look_at_with_tilt(
+            &mut self.camera,
+            modal.model.as_ref(),
+            adjustment,
+            self.camera_tilt,
+        );
         self.camera_controller.update_camera(&mut self.camera);
     }
 
@@ -652,6 +673,11 @@ impl World for DefaultWorld {
         self.camera_controller.process(&camera_operation);
         self.camera_controller.update_camera(&mut self.camera);
         self.camera_controller.reset_state();
+        if self.camera_tilt.is_some()
+            && let Some(rotation) = self.active_model_rotation()
+        {
+            self.camera_tilt = Some(CameraTilt::relative_to(&self.camera, rotation));
+        }
     }
 
     fn look_current(&mut self, adjustment: CameraAdjustment) {
@@ -718,6 +744,21 @@ impl World for DefaultWorld {
     fn toggle_camera_follow(&mut self) {
         self.camera_follow = !self.camera_follow;
         if self.camera_follow {
+            self.world_updated = true;
+        }
+    }
+
+    fn camera_tilt_keep(&self) -> bool {
+        self.camera_tilt.is_some()
+    }
+
+    fn toggle_camera_tilt_keep(&mut self) {
+        if self.camera_tilt.is_some() {
+            self.camera_tilt = None;
+        } else if let Some(rotation) = self.active_model_rotation() {
+            self.camera_tilt = Some(CameraTilt::relative_to(&self.camera, rotation));
+        }
+        if self.camera_tilt.is_none() && self.camera_follow {
             self.world_updated = true;
         }
     }
@@ -1306,6 +1347,45 @@ mod font_change_tests {
         world.toggle_camera_follow();
         world.apply_pending_layout();
         assert_ne!(world.camera.target_and_eye(), manual_position);
+    }
+
+    #[test]
+    fn camera_tilt_can_be_preserved_while_following_edits() {
+        let mut world = split_test_world();
+        world.look_current(CameraAdjustment::FitBoth);
+        world.toggle_camera_tilt_keep();
+        world.camera_operation(CameraOperation::CangeTargetAndEye(
+            Vec3::new(90.0, 0.0, 0.0),
+            Vec3::new(95.0, 3.0, 20.0),
+        ));
+        let (target, eye) = world.camera.target_and_eye();
+        let manual_direction = (Vec3::from_array(target) - Vec3::from_array(eye)).normalize();
+        let manual_up = world.camera.up_direction();
+        let old_rotation = world.models[world.focus].rotation();
+
+        let new_rotation = Quat::from_rotation_y(1.2);
+        world.models[world.focus].set_rotation(new_rotation);
+        world.look_current(CameraAdjustment::NoCare);
+
+        let (target, eye) = world.camera.target_and_eye();
+        let followed_direction = (Vec3::from_array(target) - Vec3::from_array(eye)).normalize();
+        let expected_direction = new_rotation * old_rotation.inverse() * manual_direction;
+        let expected_up = new_rotation * old_rotation.inverse() * manual_up;
+        assert!(
+            expected_direction.distance(followed_direction) < 1e-5,
+            "expected {expected_direction:?}, got {followed_direction:?}"
+        );
+        assert!(
+            expected_up.distance(world.camera.up_direction()) < 1e-5,
+            "expected up {expected_up:?}, got {:?}",
+            world.camera.up_direction()
+        );
+
+        world.toggle_camera_tilt_keep();
+        world.look_current(CameraAdjustment::NoCare);
+        let (target, eye) = world.camera.target_and_eye();
+        let aligned_direction = (Vec3::from_array(target) - Vec3::from_array(eye)).normalize();
+        assert!((new_rotation * -Vec3::Z).distance(aligned_direction) < 1e-5);
     }
 
     fn assert_split_fits(world: &DefaultWorld) {

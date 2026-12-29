@@ -113,6 +113,10 @@ pub trait World {
         true
     }
     fn toggle_camera_follow(&mut self) {}
+    fn camera_tilt_keep(&self) -> bool {
+        false
+    }
+    fn toggle_camera_tilt_keep(&mut self) {}
     fn current_string(&self) -> String;
     fn strings(&self) -> Vec<String>;
     fn chars(&self) -> HashSet<char>;

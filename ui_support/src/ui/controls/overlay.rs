@@ -42,9 +42,9 @@ impl OverlayGeometry {
         let scale = SCALE
             .min(2.0 * (aspect - margin_x) / frame_size.x)
             .min(2.0 * (1.0 - MARGIN) / frame_size.y);
+        let top_right = Vec2::new(aspect - margin_x, 1.0 - MARGIN);
         Some(Self {
-            origin: Vec2::new(-aspect + margin_x, -1.0 + MARGIN)
-                + Vec2::splat(FRAME_PADDING * scale),
+            origin: top_right - (content_size + Vec2::splat(FRAME_PADDING)) * scale,
             scale,
             content_size,
         })
@@ -196,6 +196,19 @@ impl OverlayControls {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn overlay_is_anchored_to_the_top_right() {
+        for size in [WindowSize::new(800, 600), WindowSize::new(240, 1000)] {
+            let geometry = OverlayGeometry::new(size, 3).unwrap();
+            let margin_x = MARGIN.min(size.aspect() / 4.0);
+            let frame_top_right = geometry.origin
+                + (geometry.content_size + Vec2::splat(FRAME_PADDING)) * geometry.scale;
+
+            assert!((frame_top_right.x - (size.aspect() - margin_x)).abs() < f32::EPSILON);
+            assert!((frame_top_right.y - (1.0 - MARGIN)).abs() < f32::EPSILON);
+        }
+    }
 
     #[test]
     fn spinner_hit_testing_matches_the_overlay_at_different_aspects() {

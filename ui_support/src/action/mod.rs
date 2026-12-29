@@ -98,6 +98,7 @@ impl ActionProcessorStore {
         self.add_processor(Box::new(WorldBack));
         self.add_processor(Box::new(WorldChangeDirection));
         self.add_processor(Box::new(WorldToggleCameraFollow));
+        self.add_processor(Box::new(WorldToggleCameraTiltKeep));
         self.add_processor(Box::new(WorldIncreaseFontSize));
         self.add_processor(Box::new(WorldDecreaseFontSize));
         self.add_processor(Box::new(WorldIncreaseRowInterval));
