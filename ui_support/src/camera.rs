@@ -105,6 +105,10 @@ impl Camera {
     pub(crate) fn target_and_eye(&self) -> ([f32; 3], [f32; 3]) {
         (self.target.last(), self.eye.last())
     }
+
+    pub(crate) fn up_direction(&self) -> Vec3 {
+        Vec3::from_array(self.up.last())
+    }
 }
 
 #[derive(PartialEq)]
@@ -119,6 +123,31 @@ pub enum CameraOperation {
     CangeTargetAndEye(Vec3, Vec3),
     UpdateEyeQuaternion(Option<Quat>),
     None,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct CameraTilt {
+    view_direction: Vec3,
+    up: Vec3,
+}
+
+impl CameraTilt {
+    pub(crate) fn relative_to(camera: &Camera, model_rotation: Quat) -> Self {
+        let inverse_rotation = model_rotation.inverse();
+        let view_direction =
+            Vec3::from_array(camera.target.last()) - Vec3::from_array(camera.eye.last());
+        Self {
+            view_direction: inverse_rotation * view_direction.normalize(),
+            up: inverse_rotation * camera.up_direction(),
+        }
+    }
+
+    fn in_world(&self, model_rotation: Quat) -> (Vec3, Vec3) {
+        (
+            model_rotation * self.view_direction,
+            model_rotation * self.up,
+        )
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -262,7 +291,7 @@ impl CameraController {
     }
 
     pub fn look_at(&self, camera: &mut Camera, target: &dyn Model, adjustment: CameraAdjustment) {
-        self.look_at_with_tilt(camera, target, adjustment, false);
+        self.look_at_with_tilt(camera, target, adjustment, None);
     }
 
     pub(crate) fn look_at_with_tilt(
@@ -270,7 +299,7 @@ impl CameraController {
         camera: &mut Camera,
         target: &dyn Model,
         adjustment: CameraAdjustment,
-        keep_tilt: bool,
+        tilt: Option<CameraTilt>,
     ) {
         self.look_at_geometry(
             camera,
@@ -280,7 +309,7 @@ impl CameraController {
             target.focus_position(),
             target.rotation(),
             adjustment,
-            keep_tilt,
+            tilt,
         );
     }
 
@@ -295,7 +324,7 @@ impl CameraController {
         focus_position: Vec3,
         rotation: Quat,
         adjustment: CameraAdjustment,
-        keep_tilt: bool,
+        tilt: Option<CameraTilt>,
     ) {
         let forward_mag = {
             let forward = Vec3::from(camera.target.last()) - Vec3::from(camera.eye.last());
@@ -407,17 +436,12 @@ impl CameraController {
             )
         };
 
-        let view_direction = if keep_tilt {
-            (Vec3::from(camera.target.last()) - Vec3::from(camera.eye.last())).normalize_or_zero()
-        } else {
-            rotation * -normal
-        };
+        let (view_direction, up) = tilt
+            .map(|tilt| tilt.in_world(rotation))
+            .unwrap_or((rotation * -normal, rotation * Vec3::Y));
         let camera_position = target_position - view_direction * size;
 
-        if !keep_tilt {
-            let up = rotation * Vec3::Y;
-            camera.up.update([up.x, up.y, up.z]);
-        }
+        camera.up.update(up.into());
         camera.target.update(target_position.into());
         camera.eye.update(camera_position.into());
     }
