@@ -11,13 +11,17 @@
 
 | コマンド | 内容 |
 |---|---|
-| `mise r check` | fmt + clippy + clippy-tests をまとめて実行（CI と同等） |
-| `cargo test --all` | 全テスト実行 |
-| `cargo test -p <crate名> <テスト関数名>` | 単一テストを実行 |
+| `mise r build` | 開発中のコンパイル確認 |
+| `mise r check` | fmt + clippy + clippy-tests をまとめて実行 |
+| `mise r test` | 全テスト実行 |
+| `mise exec -- cargo test -p <crate名> <テスト関数名>` | 対象テストを実行 |
 | `mise r debug-kashikishi` | デバッグビルドで炊紙を起動（`RUST_LOG=info`） |
 | `mise r kashikishi` | リリースビルドで炊紙を起動 |
 
-コードを変更した際は必ず `mise r check` を通過させてください。  
+開発サイクルでは `mise r build` を基本に、必要な対象テストだけを実行してください。
+各編集のたびに `mise r check` や全テストを繰り返さず、PR を作る前に `mise r check` を通してください。
+`mise r check` はテストを実行しないため、変更の影響範囲に応じて `mise r test` や E2E を追加します。
+ドキュメントだけの変更では、ビルドやテストを省略できます。
 開発は主に **Windows** 上で行われるため、Bash ではなく **PowerShell** を使用してください。
 
 ## 機能開発フロー

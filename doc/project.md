@@ -11,9 +11,15 @@ Rust & WebGPU(wgpu)で開発されており、従来のテキストエディタ�
 `mise r` のタスクや `mise exec -- cargo` は mise ネイティブに Boxington (`mbx`) 経由で実行されます。
 `mise` を通さずに `cargo` を呼ぶと Boxington を経由しません。
 単体・結合テストと有効な doctest を含み、GPU が必要な ignored テストは別途実行します。
-コードを変更した際は `mise r check` も実行してください。
+
+開発サイクル中の通常確認は `mise r build` を中心にし、変更箇所を直接検証できる場合は対象 crate や
+テスト関数だけを実行します。各編集のたびに `mise r check` や `mise r test` を繰り返す必要はありません。
+PR を作る前に `mise r check` でフォーマットと lint を確認し、変更の影響範囲に応じて全テストや E2E を追加します。
+`mise r check` は `fmt`、`clippy`、`clippy-tests` を実行しますが、テスト本体は実行しません。
 
 ```powershell
+mise r build
+mise exec -- cargo test -p <crate名> <テスト関数名>
 mise r test
 mise exec -- cargo test --workspace --doc  # 有効な doctest のみ実行
 mise exec -- mbx analyze         # 直近ビルドの未キャッシュ原因・クリティカルパス
