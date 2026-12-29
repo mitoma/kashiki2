@@ -354,7 +354,7 @@ fn editor_controls_overlay_changes_the_document_without_taking_focus() {
         &scenario,
         r#"{"Command":["mode","tagbase","None"]}
 {"Command":["tagbase-memo","add-memo","None"]}
-{"ImeInput":"Panel test"}
+{"ImeInput":"パネルの背景は半透明です。\n重なった本文が透けて見えます。\n文字とボタンは従来どおりの表示です。\n文字サイズや行間を調整できます。\nF9 キーでパネルを開閉できます。"}
 {"Command":["action_recorder","wait",{"Integer":1500}]}
 {"Command":["action_recorder","snapshot",{"String":"before"}]}
 {"Command":["kashikishi","toggle-editor-controls","None"]}
@@ -394,6 +394,22 @@ fn editor_controls_overlay_changes_the_document_without_taking_focus() {
     let [before, open, updated, closed] = ["before", "open", "changed", "closed"].map(read_image);
     assert_ne!(open.get_pixel(345, 320), before.get_pixel(345, 320));
     assert_ne!(updated.get_pixel(345, 320), closed.get_pixel(345, 320));
+
+    // 書字方向ボタンの右側で、背後の文書が背景色に近づきつつも残ることを確認する。
+    let background = before.get_pixel(0, 0)[1];
+    let attenuated_pixels = (340..385)
+        .flat_map(|y| (238..329).map(move |x| (x, y)))
+        .filter(|&(x, y)| {
+            let source = before.get_pixel(x, y)[1].abs_diff(background);
+            let blended = open.get_pixel(x, y)[1].abs_diff(background);
+            source > 30 && blended > 8 && blended < source - 8
+        })
+        .count();
+    assert!(
+        attenuated_pixels > 100,
+        "document must show through the panel background: {attenuated_pixels} blended pixels"
+    );
+
     for (x, y) in [(240, 363), (345, 330)] {
         assert_eq!(
             open.get_pixel(x, y),

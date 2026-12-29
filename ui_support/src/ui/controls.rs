@@ -219,7 +219,7 @@ impl OverlayControls {
         let frame = self.frame.get_or_insert_with(|| {
             let bound = geometry.content_size + Vec2::splat(2.0 * (FRAME_PADDING - FRAME_INSET));
             let mut frame = overlay_text(context, bound);
-            frame.set_surface_style(ModelSurfaceStyle::OPAQUE_THEME_BACKGROUND);
+            frame.set_surface_style(ModelSurfaceStyle::ThemeBackground { alpha: 0.5 });
             frame.set_border(ModelBorder::Rounded);
             frame
         });
