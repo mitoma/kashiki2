@@ -4,6 +4,8 @@ on: [push]
 
 env:
   CARGO_TERM_COLOR: always
+  # CI ではデバッグ情報は不要。Windows ランナーは PDB と mbx のローカルストアでディスクが不足するため無効にする
+  CARGO_PROFILE_DEV_DEBUG: "0"
   # ジョブごとに必要なツールだけを install_args で入れるため、未インストールのツールを自動で入れない
   MISE_TASK_RUN_AUTO_INSTALL: "false"
   MISE_EXEC_AUTO_INSTALL: "false"
