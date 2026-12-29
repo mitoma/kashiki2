@@ -2,7 +2,7 @@ use font_rasterizer::{context::WindowSize, glyph_vertex_buffer::Direction};
 use stroke_parser::Action;
 use ui_support::{
     layout_engine::{ModelRenderBatch, TextEditControls},
-    ui::{ControlClick, ControlRow, OverlayControls},
+    ui::{ControlClick, OverlayControls, Spinner, ToggleButton, WindowHeader},
     ui_context::UiContext,
 };
 
@@ -63,30 +63,34 @@ fn panel(state: TextEditControls, camera_follow: bool) -> OverlayControls {
         Direction::Vertical => "縦書き",
     };
     OverlayControls::new(vec![
-        ControlRow::header("編集コントロール", toggle_panel_action()),
-        ControlRow::toggle("書字方向", direction, world("change-direction")),
-        ControlRow::toggle(
+        WindowHeader::new("編集コントロール", toggle_panel_action()).into(),
+        ToggleButton::new("書字方向", direction, world("change-direction")).into(),
+        ToggleButton::new(
             "カメラ追従",
             if camera_follow { "オン" } else { "オフ" },
             world("toggle-camera-follow"),
-        ),
-        ControlRow::stepper(
+        )
+        .into(),
+        Spinner::new(
             "文字サイズ",
             &format!("{:.2}", state.font_size),
             world("decrease-font-size"),
             world("increase-font-size"),
-        ),
-        ControlRow::stepper(
+        )
+        .into(),
+        Spinner::new(
             "文字幅",
             &format!("{:.2}", state.glyph_width),
             world("decrease-col-scale"),
             world("increase-col-scale"),
-        ),
-        ControlRow::stepper(
+        )
+        .into(),
+        Spinner::new(
             "行間",
             &format!("{:.2}", state.line_spacing),
             world("decrease-row-interval"),
             world("increase-row-interval"),
-        ),
+        )
+        .into(),
     ])
 }
