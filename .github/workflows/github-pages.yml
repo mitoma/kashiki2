@@ -26,12 +26,16 @@ jobs:
       - uses: actions/checkout@v6
       - name: Install tools
         uses: jdx/mise-action@c722c743dbd892aaee8cd40b27c07c71f159aa28 # v5.7.0
+        with:
+          install_args: rust mr-boxington aqua:WebAssembly/binaryen aqua:mdbook github:wasm-bindgen/wasm-bindgen
       - name: Setup Pages
         id: pages
         uses: actions/configure-pages@v6
       - name: Build with mdBook
         run: |
           mise exec -- ./build-sites.sh
+        env:
+          MISE_EXEC_AUTO_INSTALL: "false"
       - name: Upload artifact
         uses: actions/upload-pages-artifact@v5
         with:
