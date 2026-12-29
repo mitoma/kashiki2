@@ -107,9 +107,9 @@ inherits = "release"
 debug = false
 lto = true
 
-# Dev 環境でのテスト時の動作が遅いので導入してみたが、ビルドが遅くなる事のつらみの方が大きい
-#[profile.dev]
-#opt-level = 1
-#
-#[profile.dev.package."*"]
-#opt-level = 2
+# mbx でリビルドが激しく実行されないように c のビルドにはデバッグ情報を含めない
+[profile.dev.package.libgit2-sys]
+debug = false
+
+[profile.dev.package.libz-sys]
+debug = false
