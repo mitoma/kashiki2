@@ -1,0 +1,9 @@
+world: category
+layout: liner
+direction: vertical
+focus: 0
+models: 1
+  [0] TextEdit
+    direction: vertical
+    text: "🐖🍣❤🌈🍎🔥😀👍"
+modal_models: 0

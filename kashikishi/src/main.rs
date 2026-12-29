@@ -25,7 +25,7 @@ use std::{
 
 use arboard::Clipboard;
 use clap::{Parser, Subcommand};
-use font_collector::{FontCollector, FontRepository};
+use font_collector::{EmojiStyle, FontCollector, FontRepository};
 use rokid_max_ext::RokidMaxAction;
 use stroke_parser::{
     Action, ActionArgument, ActionStore, CommandName, CommandNamespace,
@@ -62,6 +62,7 @@ const ICON_IMAGE: &[u8] = include_bytes!("../kashikishi-icon.ico");
 
 const FONT_DATA: &[u8] = include_bytes!("../../fonts/BIZUDMincho-Regular.ttf");
 const EMOJI_FONT_DATA: &[u8] = include_bytes!("../../fonts/NotoEmoji-Regular.ttf");
+const COLOR_EMOJI_FONT_DATA: &[u8] = include_bytes!("../../fonts/NotoColorEmoji-COLRv1.ttf");
 const LOG_FILE_NAME: &str = "kashikishi.log";
 const LOG_GENERATIONS: usize = 5;
 
@@ -231,6 +232,17 @@ impl ActionProcessor for SystemCommandPalette {
     }
 }
 
+/// 白黒とカラーの絵文字フォントを両方登録し、設定に応じた方を使う。
+fn add_emoji_fonts(font_repository: &mut FontRepository, color_emoji: bool) {
+    font_repository.set_emoji_font_from_binary(EmojiStyle::Monochrome, EMOJI_FONT_DATA.to_vec());
+    font_repository.set_emoji_font_from_binary(EmojiStyle::Color, COLOR_EMOJI_FONT_DATA.to_vec());
+    font_repository.set_emoji_style(if color_emoji {
+        EmojiStyle::Color
+    } else {
+        EmojiStyle::Monochrome
+    });
+}
+
 pub async fn run(args: Args) {
     // clear glyph cache if requested
     if args.clear_glyph_cache {
@@ -265,7 +277,7 @@ pub async fn run(args: Args) {
 
         // 埋め込みフォントを追加
         font_repository.add_fallback_font_from_binary(FONT_DATA.to_vec(), None);
-        font_repository.add_fallback_font_from_binary(EMOJI_FONT_DATA.to_vec(), None);
+        add_emoji_fonts(&mut font_repository, config.color_emoji);
 
         // コンフィグで指定されたフォントを優先的に設定する
         if let Some(font_name) = &config.font {
@@ -541,6 +553,9 @@ impl SimpleStateCallback for KashikishiCallback {
                 }
                 InputResult::ChangeAsciiOverrideFont(font_name) => {
                     self.config.ascii_override_font = font_name.as_ref().map(|s| s.to_string())
+                }
+                InputResult::ChangeEmojiStyle(style) => {
+                    self.config.color_emoji = *style == EmojiStyle::Color;
                 }
                 InputResult::ChangeColorTheme(color_theme) => {
                     self.config.editor_settings.set_color_theme(*color_theme);

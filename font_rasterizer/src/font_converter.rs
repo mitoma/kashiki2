@@ -4,6 +4,7 @@ use font_collector::FontData;
 use harfrust::{Buffer, Direction, Font, ShapeOptions, ShaperFont, shape};
 use skrifa::{
     FontRef, GlyphId, MetadataProvider,
+    color::Transform,
     instance::{LocationRef, Size},
     outline::DrawSettings,
 };
@@ -11,6 +12,7 @@ use ttf_overlap_remover::OverlapRemoveOutlineBuilder;
 
 use crate::{
     char_width_calcurator::CharWidth,
+    color_glyph::{GlyphLayer, TransformPen, color_layer_paints},
     debug_mode::DEBUG_FLAGS,
     errors::FontRasterizerError,
     straighten_outline_builder::StraightenOutlineBuilder,
@@ -206,16 +208,16 @@ impl FontVertexConverter {
                 vertical_glyph_id,
             },
         ) = self.get_face_and_glyph_ids(c)?;
-        let h_vertex = GlyphVertexBuilder::new().build(horizontal_glyph_id, width, &ff)?;
-        let v_vertex = vertical_glyph_id.and_then(|vertical_glyph_id| {
+        let h_layers = GlyphVertexBuilder::new().build(horizontal_glyph_id, width, &ff)?;
+        let v_layers = vertical_glyph_id.and_then(|vertical_glyph_id| {
             GlyphVertexBuilder::new()
                 .build(vertical_glyph_id, width, &ff)
                 .ok()
         });
         Ok(GlyphVertex {
             c,
-            h_vertex,
-            v_vertex,
+            h_layers,
+            v_layers,
         })
     }
 }
@@ -232,8 +234,16 @@ impl GlyphVertex {
             CharWidth::Proportional(width) => width < 1.0,
         };
         if rotate {
-            let upright = self.v_vertex.as_ref().unwrap_or(&self.h_vertex);
-            self.v_vertex = Some(upright.rotated_clockwise());
+            let upright = self.v_layers.as_ref().unwrap_or(&self.h_layers);
+            self.v_layers = Some(
+                upright
+                    .iter()
+                    .map(|layer| GlyphLayer {
+                        vertex: layer.vertex.rotated_clockwise(),
+                        color: layer.color,
+                    })
+                    .collect(),
+            );
         }
         self
     }
@@ -246,6 +256,7 @@ struct CharGlyphIds {
 
 /// FontVertexConverter の動作確認用に、指定した文字のグリフを VectorVertex に変換する。
 /// 横書き用の頂点と、縦書き用の頂点（縦書き用グリフ、または横倒しにする文字の回転済みグリフ）を返す。
+/// カラーグリフは全レイヤーの輪郭を 1 つにまとめて返す。
 pub fn convert_char_to_vector_vertices(
     fonts: Arc<Vec<FontData>>,
     ascii_override_font: Option<FontData>,
@@ -254,14 +265,16 @@ pub fn convert_char_to_vector_vertices(
 ) -> Result<(VectorVertex, Option<VectorVertex>), FontRasterizerError> {
     let converter = FontVertexConverter::new(fonts, ascii_override_font);
     let glyph = converter.convert(c, width)?;
-    Ok((glyph.h_vertex, glyph.v_vertex))
+    let merge = |layers: Vec<GlyphLayer>| VectorVertex::merge(layers.into_iter().map(|l| l.vertex));
+    Ok((merge(glyph.h_layers), glyph.v_layers.map(merge)))
 }
 
+/// 1 文字分のグリフ。通常の文字は色を持たない 1 レイヤー、カラーグリフは描画順のレイヤー列になる。
 #[derive(Debug)]
 pub(crate) struct GlyphVertex {
     pub(crate) c: char,
-    pub(crate) h_vertex: VectorVertex,
-    pub(crate) v_vertex: Option<VectorVertex>,
+    pub(crate) h_layers: Vec<GlyphLayer>,
+    pub(crate) v_layers: Option<Vec<GlyphLayer>>,
 }
 
 pub struct GlyphVertexBuilder {}
@@ -276,51 +289,89 @@ impl GlyphVertexBuilder {
         glyph_id: GlyphId,
         _width: CharWidth,
         ff: &FontFaceData,
-    ) -> Result<VectorVertex, FontRasterizerError> {
-        let builder = VectorVertexBuilder::new();
+    ) -> Result<Vec<GlyphLayer>, FontRasterizerError> {
         let location_ref = LocationRef::from(&ff.location);
 
         let metrics = ff.skrifa.metrics(Size::unscaled(), location_ref);
         let glyph_metrics = ff.skrifa.glyph_metrics(Size::unscaled(), location_ref);
 
         let rect_em = metrics.units_per_em as f32;
-        let center_x = glyph_metrics.advance_width(glyph_id).unwrap_or(0.0) / 2.0;
+        let advance_width = glyph_metrics.advance_width(glyph_id).unwrap_or(0.0);
+        let center_x = advance_width / 2.0;
         let center_y = metrics
             .cap_height
             .or(metrics.x_height)
             .unwrap_or(rect_em * 0.8)
             / 2.0;
 
-        let mut builder = builder.with_options(VertexBuilderOptions::new(
-            [center_x, center_y],
-            rect_em,
-            CoordinateSystem::Font,
-            None,
-        ));
-
-        let draw_settings = DrawSettings::unhinted(Size::unscaled(), location_ref);
-        let outlines = ff.skrifa.outline_glyphs();
-        let outline_glyph = outlines
-            .get(glyph_id)
-            .ok_or(FontRasterizerError::NoOutlineGlyph(glyph_id))?;
-
-        if ff.remove_overlap {
-            let mut overlap_builder = OverlapRemoveOutlineBuilder::default();
-            outline_glyph
-                .draw(draw_settings, &mut overlap_builder)
-                .map_err(|_| FontRasterizerError::NoOutlineGlyph(glyph_id))?;
-            let mut straighten_builder = StraightenOutlineBuilder::new();
-            overlap_builder.outline(&mut straighten_builder);
-            straighten_builder.outline(&mut builder);
+        let color_paints =
+            color_layer_paints(&ff.skrifa, location_ref, glyph_id).unwrap_or_default();
+        // カラー絵文字フォント (Noto Color Emoji など) は送り幅が 1em より広く、そのままでは
+        // 隣の文字にはみ出す。カラーグリフは送り幅が 1em に収まるよう縮小する。
+        let unit_em = if color_paints.is_empty() {
+            rect_em
         } else {
+            rect_em.max(advance_width)
+        };
+
+        // カラーグリフのレイヤーも、元のグリフの送り幅を基準に中心を揃える。
+        let new_builder = || {
+            VectorVertexBuilder::new().with_options(VertexBuilderOptions::new(
+                [center_x, center_y],
+                unit_em,
+                CoordinateSystem::Font,
+                None,
+            ))
+        };
+
+        let outlines = ff.skrifa.outline_glyphs();
+        let draw_outline = |outline_glyph_id: GlyphId,
+                            transform: Transform,
+                            builder: &mut VectorVertexBuilder|
+         -> Result<(), FontRasterizerError> {
+            let draw_settings = || DrawSettings::unhinted(Size::unscaled(), location_ref);
+            let outline_glyph = outlines
+                .get(outline_glyph_id)
+                .ok_or(FontRasterizerError::NoOutlineGlyph(outline_glyph_id))?;
             let mut straighten_builder = StraightenOutlineBuilder::new();
-            outline_glyph
-                .draw(draw_settings, &mut straighten_builder)
-                .map_err(|_| FontRasterizerError::NoOutlineGlyph(glyph_id))?;
-            straighten_builder.outline(&mut builder);
+            if ff.remove_overlap {
+                let mut overlap_builder = OverlapRemoveOutlineBuilder::default();
+                outline_glyph
+                    .draw(
+                        draw_settings(),
+                        &mut TransformPen::new(&mut overlap_builder, transform),
+                    )
+                    .map_err(|_| FontRasterizerError::NoOutlineGlyph(outline_glyph_id))?;
+                overlap_builder.outline(&mut straighten_builder);
+            } else {
+                outline_glyph
+                    .draw(
+                        draw_settings(),
+                        &mut TransformPen::new(&mut straighten_builder, transform),
+                    )
+                    .map_err(|_| FontRasterizerError::NoOutlineGlyph(outline_glyph_id))?;
+            }
+            straighten_builder.outline(builder);
+            Ok(())
+        };
+
+        let mut layers = Vec::new();
+        for paint in color_paints {
+            let mut builder = new_builder();
+            match draw_outline(paint.glyph_id, paint.transform, &mut builder) {
+                Ok(()) => layers.push((builder, paint.color)),
+                Err(e) => log::debug!("カラーグリフのレイヤーをスキップ ({glyph_id}): {e}"),
+            }
+        }
+        if layers.is_empty() {
+            let mut builder = new_builder();
+            draw_outline(glyph_id, Transform::IDENTITY, &mut builder)?;
+            layers.push((builder, None));
         }
 
-        if DEBUG_FLAGS.show_glyph_outline {
+        if DEBUG_FLAGS.show_glyph_outline
+            && let Some((builder, _)) = layers.last_mut()
+        {
             if let Some(global) = metrics.bounds {
                 builder.move_to(global.x_min, global.y_min);
                 builder.line_to(global.x_max, global.y_min);
@@ -344,7 +395,13 @@ impl GlyphVertexBuilder {
             builder.line_to(x - 100.0, y);
         }
 
-        Ok(builder.build())
+        Ok(layers
+            .into_iter()
+            .map(|(builder, color)| GlyphLayer {
+                vertex: builder.build(),
+                color,
+            })
+            .collect())
     }
 }
 
@@ -355,9 +412,55 @@ mod test {
     use font_collector::FontCollector;
 
     use super::FontVertexConverter;
+    #[cfg(all(feature = "cache", not(target_arch = "wasm32")))]
+    use crate::{color_glyph::GlyphLayer, vector_vertex::QuadraticCurve};
 
     const FONT_DATA: &[u8] = include_bytes!("../../fonts/BIZUDMincho-Regular.ttf");
     const EMOJI_FONT_DATA: &[u8] = include_bytes!("../../fonts/NotoEmoji-Regular.ttf");
+    const COLOR_EMOJI_FONT_DATA: &[u8] = include_bytes!("../../fonts/NotoColorEmoji-COLRv1.ttf");
+
+    #[cfg(all(feature = "cache", not(target_arch = "wasm32")))]
+    fn layer_curves(layers: &[GlyphLayer]) -> Vec<(Vec<QuadraticCurve>, Option<[f32; 4]>)> {
+        layers
+            .iter()
+            .map(|layer| (layer.vertex.curves(), layer.color))
+            .collect()
+    }
+
+    #[test]
+    fn color_emoji_is_converted_to_colored_layers() {
+        use crate::char_width_calcurator::CharWidth;
+
+        let collector = FontCollector::default();
+        let fonts = vec![
+            collector.convert_font(FONT_DATA.to_vec(), None).unwrap(),
+            collector
+                .convert_font(COLOR_EMOJI_FONT_DATA.to_vec(), None)
+                .unwrap(),
+        ];
+        let converter = FontVertexConverter::new(Arc::new(fonts), None);
+
+        let pig = converter.convert('🐖', CharWidth::Wide).unwrap();
+        assert!(pig.h_layers.len() > 1);
+        assert!(pig.h_layers.iter().all(|layer| layer.color.is_some()));
+        assert!(
+            pig.h_layers
+                .iter()
+                .all(|layer| !layer.vertex.curves().is_empty())
+        );
+        // グリフの中心を原点にし、送り幅を 1em に収めているので、横方向は半 em 程度に収まる。
+        assert!(
+            pig.h_layers
+                .iter()
+                .flat_map(|layer| layer.vertex.curves())
+                .flat_map(|curve| curve.points())
+                .all(|[x, y]| x.abs() <= 0.55 && y.abs() < 1.0)
+        );
+
+        let letter = converter.convert('A', CharWidth::Regular).unwrap();
+        assert_eq!(letter.h_layers.len(), 1);
+        assert!(letter.h_layers[0].color.is_none());
+    }
 
     #[cfg(all(feature = "cache", not(target_arch = "wasm32")))]
     #[test]
@@ -406,10 +509,10 @@ mod test {
         );
         for (cold, warm) in cold.iter().zip(warm) {
             assert_eq!(cold.c, warm.c);
-            assert_eq!(cold.h_vertex.curves(), warm.h_vertex.curves());
+            assert_eq!(layer_curves(&cold.h_layers), layer_curves(&warm.h_layers));
             assert_eq!(
-                cold.v_vertex.as_ref().map(|v| v.curves()),
-                warm.v_vertex.as_ref().map(|v| v.curves())
+                cold.v_layers.as_deref().map(layer_curves),
+                warm.v_layers.as_deref().map(layer_curves)
             );
         }
         println!(
@@ -431,15 +534,14 @@ mod test {
         let converter = FontVertexConverter::new(Arc::new(vec![font]), None);
         let rotated = |c: char| {
             let glyph = converter.convert(c, CharWidth::Regular).unwrap();
-            let expected = glyph
-                .h_vertex
+            let expected = glyph.h_layers[0]
+                .vertex
                 .curves()
                 .into_iter()
                 .map(|curve| curve.points().map(|[x, y]| [y, -x]))
                 .collect::<Vec<_>>();
-            let actual = glyph
-                .v_vertex
-                .unwrap()
+            let actual = glyph.v_layers.unwrap()[0]
+                .vertex
                 .curves()
                 .into_iter()
                 .map(|curve| curve.points())
@@ -453,21 +555,21 @@ mod test {
             converter
                 .convert('A', CharWidth::Wide)
                 .unwrap()
-                .v_vertex
+                .v_layers
                 .is_none()
         );
         assert!(
             converter
                 .convert('A', CharWidth::Proportional(1.0))
                 .unwrap()
-                .v_vertex
+                .v_layers
                 .is_none()
         );
         assert!(
             converter
                 .convert('A', CharWidth::Proportional(0.5))
                 .unwrap()
-                .v_vertex
+                .v_layers
                 .is_some()
         );
     }

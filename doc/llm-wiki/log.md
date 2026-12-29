@@ -1,4 +1,11 @@
 # Log
+## [2026-12-29] feat | COLR カラー絵文字を Windfoil のレイヤー描画で表示
+
+- `color_glyph.rs` で COLRv0 / COLRv1 のペイントを「変換済み輪郭 + 単色」のレイヤー列へ平坦化する。グラデーションはストップ色の平均で近似し、SrcOver 以外の合成モードの中身は描かない
+- `WindfoilHeader` にレイヤー色を持たせ、色付きレイヤーはインスタンス色の代わりに使う (不透明度は掛け合わせる)。被覆率の積分は変更なし。描画はレイヤー数だけ draw を重ねる
+- カラーグリフは送り幅が 1em に収まるよう縮小する (Noto Color Emoji は送り幅 1.245em)
+- `fonts/NotoColorEmoji-COLRv1.ttf` を同梱し、`FontRepository` の絵文字フォント枠で白黒 / カラーを切り替える (`system:change-emoji-font-ui`、設定 `color_emoji`)
+- グリフキャッシュの形式をレイヤー列に変更し `CACHE_VERSION` を 3 にした
 ## [2026-11-28] perf | Windfoil の非線形変形を変形格子メッシュで描画
 
 - 距離依存モーションのグリフを外接矩形 1 枚ではなく 12×12 の変形格子メッシュ (TriangleList) で描き、fragment の Newton 法を補間済み局所座標から 2 回だけ行う

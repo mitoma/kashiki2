@@ -10,7 +10,9 @@ struct Header {
     band_count: u32,
     band_height: f32,
     inverse_height: f32,
-    padding: u32,
+    /// 1 ならインスタンスの色の代わりに `layer_color` で塗る（カラーグリフのレイヤー）。
+    has_layer_color: u32,
+    layer_color: [f32; 4],
 }
 
 fn bands(pieces: &[Curve]) -> (Header, Vec<Curve>, Vec<[u32; 2]>) {
@@ -69,7 +71,8 @@ fn bands(pieces: &[Curve]) -> (Header, Vec<Curve>, Vec<[u32; 2]>) {
             band_count,
             band_height,
             inverse_height,
-            padding: 0,
+            has_layer_color: 0,
+            layer_color: [0.0; 4],
         },
         atlas,
         rows,
@@ -100,12 +103,17 @@ pub(crate) fn upload(
     device: &wgpu::Device,
     queue: &wgpu::Queue,
     raw: &[Curve],
+    layer_color: Option<[f32; 4]>,
 ) -> Result<wgpu::BindGroup, FontRasterizerError> {
     let mut pieces = Vec::new();
     for curve in raw {
         curve.monotone(&mut pieces);
     }
-    let (header, mut atlas, rows) = bands(&pieces);
+    let (mut header, mut atlas, rows) = bands(&pieces);
+    if let Some(color) = layer_color {
+        header.has_layer_color = 1;
+        header.layer_color = color;
+    }
     if atlas.is_empty() {
         atlas.push(Curve {
             start: [0.0; 2],

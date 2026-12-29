@@ -4,7 +4,7 @@ use std::sync::{
     mpsc::Receiver,
 };
 
-use font_collector::FontRepository;
+use font_collector::{EmojiStyle, FontRepository};
 use font_rasterizer::{
     char_width_calcurator::CharWidthCalculator,
     color_theme::ColorTheme,
@@ -1207,6 +1207,15 @@ impl RenderState {
                     .clear_ascii_override_font();
             }
         }
+        self.refresh_font_buffers();
+    }
+
+    pub(crate) fn change_emoji_style(&mut self, style: EmojiStyle) {
+        let font_repository = &mut self.context.state_context_mut().font_repository;
+        if font_repository.emoji_style() == style {
+            return;
+        }
+        font_repository.set_emoji_style(style);
         self.refresh_font_buffers();
     }
 

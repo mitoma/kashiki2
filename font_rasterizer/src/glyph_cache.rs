@@ -10,13 +10,14 @@ use redb::{Database, ReadableDatabase, ReadableTable, TableDefinition};
 
 use crate::{
     char_width_calcurator::CharWidth,
+    color_glyph::GlyphLayer,
     font_converter::GlyphVertex,
     vector_vertex::{VectorVertex, Vertex},
 };
 
-const GLYPH_TABLE: TableDefinition<u32, &[u8]> = TableDefinition::new("glyphs_v2");
+const GLYPH_TABLE: TableDefinition<u32, &[u8]> = TableDefinition::new("glyphs_v3");
 // 変換アルゴリズムやバイナリ形式を変更した場合も更新する。
-const CACHE_VERSION: u32 = 2;
+const CACHE_VERSION: u32 = 3;
 
 /// 固定キーのハッシュを使う。Rust の更新で実装が変わった場合はキャッシュも再生成される。
 fn fonts_hash(fonts: &[FontData], ascii_override: Option<&FontData>) -> u64 {
@@ -256,14 +257,62 @@ fn deserialize_vector_vertex(data: &[u8], pos: &mut usize) -> Option<VectorVerte
     Some(VectorVertex { vertex, index })
 }
 
+fn serialize_layers(layers: &[GlyphLayer], buf: &mut Vec<u8>) {
+    buf.extend_from_slice(&(layers.len() as u32).to_le_bytes());
+    for layer in layers {
+        match layer.color {
+            Some(color) => {
+                buf.push(1);
+                for value in color {
+                    buf.extend_from_slice(&value.to_le_bytes());
+                }
+            }
+            None => buf.push(0),
+        }
+        serialize_vector_vertex(&layer.vertex, buf);
+    }
+}
+
+fn deserialize_layers(data: &[u8], pos: &mut usize) -> Option<Vec<GlyphLayer>> {
+    let len = u32::from_le_bytes(data.get(*pos..*pos + 4)?.try_into().ok()?) as usize;
+    *pos += 4;
+    // 1 レイヤーは最低でも色の有無と 2 つの長さで 9 バイトある。巨大な長さで確保しないよう確認する。
+    if len == 0 || len.checked_mul(9)? > data.len() - *pos {
+        return None;
+    }
+    let mut layers = Vec::with_capacity(len);
+    for _ in 0..len {
+        let flag = *data.get(*pos)?;
+        *pos += 1;
+        let color = match flag {
+            1 => {
+                let mut color = [0.0; 4];
+                for value in &mut color {
+                    *value = f32::from_le_bytes(data.get(*pos..*pos + 4)?.try_into().ok()?);
+                    *pos += 4;
+                }
+                if !color.iter().all(|value| value.is_finite()) {
+                    return None;
+                }
+                Some(color)
+            }
+            0 => None,
+            _ => return None,
+        };
+        let vertex = deserialize_vector_vertex(data, pos)?;
+        layers.push(GlyphLayer { vertex, color });
+    }
+    Some(layers)
+}
+
 fn serialize_glyph_vertex(g: &GlyphVertex) -> Vec<u8> {
     let mut buf = Vec::new();
     buf.extend_from_slice(&(g.c as u32).to_le_bytes());
-    serialize_vector_vertex(&g.h_vertex, &mut buf);
-    match &g.v_vertex {
+    serialize_layers(&g.h_layers, &mut buf);
+    match &g.v_layers {
         Some(v) => {
             buf.push(1);
-            serialize_vector_vertex(v, &mut buf);
+            serialize_layers(v, &mut buf);
         }
         None => buf.push(0),
     }
@@ -274,11 +323,11 @@ fn deserialize_glyph_vertex(data: &[u8]) -> Option<GlyphVertex> {
     let mut pos = 0;
     let c = char::from_u32(u32::from_le_bytes(data.get(pos..pos + 4)?.try_into().ok()?))?;
     pos += 4;
-    let h_vertex = deserialize_vector_vertex(data, &mut pos)?;
+    let h_layers = deserialize_layers(data, &mut pos)?;
     let flag = *data.get(pos)?;
     pos += 1;
-    let v_vertex = match flag {
-        1 => Some(deserialize_vector_vertex(data, &mut pos)?),
+    let v_layers = match flag {
+        1 => Some(deserialize_layers(data, &mut pos)?),
         0 => None,
         _ => return None,
     };
@@ -287,8 +336,8 @@ fn deserialize_glyph_vertex(data: &[u8]) -> Option<GlyphVertex> {
     }
     Some(GlyphVertex {
         c,
-        h_vertex,
-        v_vertex,
+        h_layers,
+        v_layers,
     })
 }
 
@@ -362,11 +411,14 @@ mod tests {
         assert!(Arc::ptr_eq(&first.db, &second.db));
         let glyph = GlyphVertex {
             c: 'A',
-            h_vertex: VectorVertex {
-                vertex: vec![],
-                index: vec![],
-            },
-            v_vertex: None,
+            h_layers: vec![GlyphLayer {
+                vertex: VectorVertex {
+                    vertex: vec![],
+                    index: vec![],
+                },
+                color: None,
+            }],
+            v_layers: None,
         };
         first.set_many(std::iter::once(&glyph));
         assert!(
@@ -390,16 +442,32 @@ mod tests {
         };
         let glyph = GlyphVertex {
             c: 'A',
-            h_vertex: build(),
-            v_vertex: Some(build()),
+            h_layers: vec![
+                GlyphLayer {
+                    vertex: build(),
+                    color: None,
+                },
+                GlyphLayer {
+                    vertex: build(),
+                    color: Some([0.5, 0.25, 1.0, 0.75]),
+                },
+            ],
+            v_layers: Some(vec![GlyphLayer {
+                vertex: build(),
+                color: None,
+            }]),
         };
         let restored = deserialize_glyph_vertex(&serialize_glyph_vertex(&glyph)).unwrap();
         assert_eq!(restored.c, glyph.c);
-        assert_eq!(restored.h_vertex.curves(), glyph.h_vertex.curves());
-        assert_eq!(restored.h_vertex.index, glyph.h_vertex.index);
+        assert_eq!(restored.h_layers.len(), 2);
+        for (restored, original) in restored.h_layers.iter().zip(&glyph.h_layers) {
+            assert_eq!(restored.vertex.curves(), original.vertex.curves());
+            assert_eq!(restored.vertex.index, original.vertex.index);
+            assert_eq!(restored.color, original.color);
+        }
         assert_eq!(
-            restored.v_vertex.unwrap().curves(),
-            glyph.v_vertex.unwrap().curves()
+            restored.v_layers.unwrap()[0].vertex.curves(),
+            glyph.v_layers.unwrap()[0].vertex.curves()
         );
     }
 }

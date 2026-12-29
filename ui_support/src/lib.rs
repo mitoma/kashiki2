@@ -44,7 +44,7 @@ use crate::{
 };
 
 use bitflags::bitflags;
-use font_collector::FontRepository;
+use font_collector::{EmojiStyle, FontRepository};
 use image::{DynamicImage, ImageBuffer, Rgba};
 use web_time::Duration;
 
@@ -393,6 +393,9 @@ impl ApplicationHandler for App {
             InputResult::ChangeAsciiOverrideFont(font_name) => {
                 state.change_ascii_override_font(font_name);
             }
+            InputResult::ChangeEmojiStyle(style) => {
+                state.change_emoji_style(style);
+            }
             InputResult::ChangeGlobalDirection(direction) => {
                 state.change_global_direction(direction);
             }
@@ -568,6 +571,9 @@ impl ApplicationHandler for App {
                 InputResult::ChangeAsciiOverrideFont(font_name) => {
                     state.change_ascii_override_font(font_name);
                 }
+                InputResult::ChangeEmojiStyle(style) => {
+                    state.change_emoji_style(style);
+                }
                 InputResult::ToggleDecorations => {
                     window.set_decorations(!window.is_decorated());
                 }
@@ -684,6 +690,10 @@ fn handle_action_result(input_result: InputResult, state: &mut RenderState) -> O
             state.change_ascii_override_font(font_name);
             None
         }
+        InputResult::ChangeEmojiStyle(style) => {
+            state.change_emoji_style(style);
+            None
+        }
         InputResult::ChangeGlobalDirection(direction) => {
             state.change_global_direction(direction);
             None
@@ -717,6 +727,7 @@ pub enum InputResult {
     ChangeWindowSize(WindowSize),
     ChangeFont(Option<String>),
     ChangeAsciiOverrideFont(Option<String>),
+    ChangeEmojiStyle(EmojiStyle),
     ChangeQuarity(Quarity),
     SendExit,
     Noop,

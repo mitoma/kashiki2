@@ -610,6 +610,26 @@ impl VectorVertex {
         }
     }
 
+    /// 複数の頂点列を 1 つにまとめる。カラーグリフの全レイヤーの輪郭をデバッグ表示する用途に使う。
+    pub(crate) fn merge(vertices: impl IntoIterator<Item = Self>) -> Self {
+        let mut merged = Self {
+            vertex: Vec::new(),
+            index: Vec::new(),
+        };
+        for vertex in vertices {
+            let offset = merged.vertex.len() as u32;
+            // index 0 と 1 は原点に予約されているので、頂点を指す 2 以上だけずらす。
+            merged.index.extend(
+                vertex
+                    .index
+                    .iter()
+                    .map(|&index| if index < 2 { index } else { index + offset }),
+            );
+            merged.vertex.extend(vertex.vertex);
+        }
+        merged
+    }
+
     pub fn curves(&self) -> Vec<QuadraticCurve> {
         self.index
             .as_chunks::<3>()

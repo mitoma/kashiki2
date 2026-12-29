@@ -41,6 +41,11 @@
     },
     {
         "namespace": "system",
+        "name": "change-emoji-font-ui",
+        "description": "絵文字フォントの変更 (白黒・カラー)"
+    },
+    {
+        "namespace": "system",
         "name": "change-global-direction",
         "description": "システム全体の縦書き・横書き設定を変更"
     },

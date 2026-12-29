@@ -5,6 +5,9 @@ use ui_support::editor_settings::EditorSettings;
 pub(crate) struct KashikishiConfig {
     pub(crate) font: Option<String>,
     pub(crate) ascii_override_font: Option<String>,
+    /// true ならカラー絵文字フォント (Noto Color Emoji) を、false なら白黒の Noto Emoji を使う
+    #[serde(default)]
+    pub(crate) color_emoji: bool,
     /// 組み込みシェーダーアートの識別名 (例: "starfield_warp", "gradient")
     pub(crate) background_shader: Option<String>,
     #[serde(default)]
