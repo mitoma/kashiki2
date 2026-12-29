@@ -3,6 +3,7 @@
 mod action_repository;
 #[allow(dead_code)]
 mod categorized_memos;
+mod editor_controls;
 mod kashikishi_actions;
 mod kashikishi_config;
 mod local_datetime_format;
@@ -342,6 +343,7 @@ struct KashikishiCallback {
     show_system_info: bool,
     // システム情報カードと World ごとの情報カードをまとめて表示するかどうか
     info_panel_visible: bool,
+    editor_controls: editor_controls::EditorControls,
 }
 
 impl KashikishiCallback {
@@ -384,6 +386,7 @@ impl KashikishiCallback {
             system_info_card: None,
             show_system_info,
             info_panel_visible: true,
+            editor_controls: editor_controls::EditorControls::default(),
         }
     }
 
@@ -461,6 +464,15 @@ impl SimpleStateCallback for KashikishiCallback {
         self.action_recorder.lock().unwrap().replay(context);
 
         self.world.update(context);
+        let controls = if matches!(self.world_name, "category" | "tagbase") {
+            let world = self.world.get();
+            world
+                .text_edit_controls()
+                .map(|settings| (settings, world.camera_follow()))
+        } else {
+            None
+        };
+        self.editor_controls.update(context, controls);
         self.outgoing_worlds
             .retain(|outgoing| !outgoing.fade.finished());
         for outgoing in self.outgoing_worlds.iter_mut() {
@@ -500,7 +512,18 @@ impl SimpleStateCallback for KashikishiCallback {
         Some(self.world.get_mut())
     }
 
-    fn action(&mut self, context: &UiContext, action: Action) -> InputResult {
+    fn action(&mut self, context: &UiContext, mut action: Action) -> InputResult {
+        if let Action::Command(namespace, name, ActionArgument::Point(point)) = &action
+            && namespace.as_str() == "world"
+            && matches!(name.as_str(), "move-to-click" | "move-to-click-with-mark")
+            && !self.world.get().has_modal()
+        {
+            match self.editor_controls.click(context.window_size(), *point) {
+                ui_support::ui::ControlClick::Outside => {}
+                ui_support::ui::ControlClick::Surface => return InputResult::InputConsumed,
+                ui_support::ui::ControlClick::Button(button_action) => action = button_action,
+            }
+        }
         if let Action::Command(namespace, name, _) = &action
             && namespace.as_str() == "world"
             && self.world.before_world_action(context, name.as_str())
@@ -538,6 +561,13 @@ impl SimpleStateCallback for KashikishiCallback {
 
         match action {
             Action::Command(category, name, _)
+                if category.as_str() == "kashikishi"
+                    && name.as_str() == editor_controls::TOGGLE_PANEL =>
+            {
+                self.editor_controls.toggle();
+                InputResult::InputConsumed
+            }
+            Action::Command(category, name, _)
                 if category.as_str() == "kashikishi" && name.as_str() == "toggle-info-panel" =>
             {
                 self.info_panel_visible = !self.info_panel_visible;
@@ -572,6 +602,7 @@ impl SimpleStateCallback for KashikishiCallback {
                             fade: FadeOut::start(WORLD_EXIT_DURATION),
                         });
                         self.world_name = world_name;
+                        self.editor_controls.clear();
                         self.update_command_namespaces();
                         context.register_string(self.world.world_chars().into_iter().collect());
                         context.register_post_action(self.world.initial_camera_action());
@@ -657,6 +688,7 @@ impl SimpleStateCallback for KashikishiCallback {
                 glyph_instances: overlay_glyph_instances,
                 opacity: 1.0,
             });
+            model_batches.extend(self.editor_controls.render_batch());
         }
 
         RenderData::from_batches(world.camera(), model_batches)

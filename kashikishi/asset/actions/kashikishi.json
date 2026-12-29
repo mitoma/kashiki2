@@ -15,6 +15,11 @@
         "description": "情報パネルの表示を切り替え"
     },
     {
+        "namespace": "kashikishi",
+        "name": "toggle-editor-controls",
+        "description": "編集コントロールパネルの表示を切り替え"
+    },
+    {
         "namespace": "categorized-memo",
         "name": "move-category-ui",
         "description": "カテゴリを移動"

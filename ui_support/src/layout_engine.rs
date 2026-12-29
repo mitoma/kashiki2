@@ -4,6 +4,7 @@ pub use model::{
     DebugSingleSvgSnapshot, DebugStackLayoutSnapshot, DebugTextEditSnapshot,
     DebugTextInputSnapshot, ImeCursorArea, MODEL_SURFACE_SVG_KEY, Model, ModelAttributes,
     ModelBorder, ModelOperation, ModelOperationResult, ModelRenderBatch, ModelSurfaceStyle,
+    TextEditControls,
 };
 mod default_world;
 pub use default_world::{DebugWorldSnapshot, DefaultWorld, WorldLayout};

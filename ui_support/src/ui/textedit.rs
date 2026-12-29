@@ -34,7 +34,7 @@ use crate::{
     layout_engine::{
         ClickQuery, ClickTarget, DebugModelDetails, DebugModelNode, DebugTextEditSnapshot,
         ImeCursorArea, Model, ModelAttributes, ModelBorder, ModelOperation, ModelOperationResult,
-        ModelSurfaceStyle,
+        ModelSurfaceStyle, TextEditControls,
     },
     retiring::Retiring,
     ui::{CharAttribute, Decoration},
@@ -82,6 +82,11 @@ const VERTICAL_IME_SCREEN_OFFSET_X: f32 = 30.0;
 // キャレットは文字と文字の間に置くので幅を持たない。
 // キャレットの SVG は中心に棒を描くため、インスタンス位置がそのまま挿入位置になる。
 const CARET_WIDTH: CharWidth = CharWidth::Proportional(0.0);
+const MIN_TEXT_METRIC: f32 = 0.1;
+
+fn decrease_text_metric(value: f32) -> f32 {
+    (value - 0.05).max(MIN_TEXT_METRIC).min(value)
+}
 
 pub struct TextEdit {
     config: TextContext,
@@ -121,7 +126,39 @@ impl Default for TextEdit {
     }
 }
 
+#[cfg(test)]
+#[test]
+fn font_size_scales_glyphs_and_spacing_together() {
+    let mut editor = TextEdit::default();
+    let before = editor.text_edit_controls().unwrap();
+    editor.model_operation(&ModelOperation::IncreaseFontSize);
+    let after = editor.text_edit_controls().unwrap();
+    assert!(after.font_size > before.font_size);
+    let factor = after.font_size / before.font_size;
+    assert!((after.glyph_width / before.glyph_width - factor).abs() < 1e-6);
+    assert!((after.line_spacing / before.line_spacing - factor).abs() < 1e-6);
+
+    for _ in 0..100 {
+        editor.model_operation(&ModelOperation::DecreaseFontSize);
+        editor.model_operation(&ModelOperation::DecreaseColScale);
+        editor.model_operation(&ModelOperation::DecreaseRowInterval);
+    }
+    let minimum = editor.text_edit_controls().unwrap();
+    assert!(minimum.font_size > 0.0 && minimum.glyph_width > 0.0 && minimum.line_spacing > 0.0);
+    let result = editor.model_operation(&ModelOperation::DecreaseFontSize);
+    assert!(matches!(result, ModelOperationResult::NoCare));
+}
+
 impl Model for TextEdit {
+    fn text_edit_controls(&self) -> Option<TextEditControls> {
+        Some(TextEditControls {
+            direction: self.config.direction,
+            font_size: self.config.row_scale,
+            glyph_width: self.config.col_scale,
+            line_spacing: self.config.row_interval,
+        })
+    }
+
     fn set_position(&mut self, position: Vec3) {
         let p: [f32; 3] = position.into();
         if self.position.last() == p {
@@ -359,6 +396,23 @@ impl Model for TextEdit {
 
     fn model_operation(&mut self, op: &ModelOperation) -> ModelOperationResult {
         match op {
+            ModelOperation::IncreaseFontSize | ModelOperation::DecreaseFontSize => {
+                let old_size = self.config.row_scale;
+                let new_size = match op {
+                    ModelOperation::IncreaseFontSize => old_size + 0.05,
+                    _ => decrease_text_metric(old_size),
+                };
+                if old_size <= 0.0 || new_size == old_size {
+                    return ModelOperationResult::NoCare;
+                }
+                let factor = new_size / old_size;
+                self.config.row_scale = new_size;
+                self.config.col_scale *= factor;
+                self.config.col_interval *= factor;
+                self.config.row_interval *= factor;
+                self.buffer_updated = true;
+                ModelOperationResult::RequireReLayout
+            }
             ModelOperation::ChangeDirection(direction) => {
                 self.config.direction = if let Some(direction) = direction {
                     *direction
@@ -377,7 +431,7 @@ impl Model for TextEdit {
                 ModelOperationResult::RequireReLayout
             }
             ModelOperation::DecreaseRowInterval => {
-                self.config.row_interval -= 0.05;
+                self.config.row_interval = decrease_text_metric(self.config.row_interval);
                 self.buffer_updated = true;
                 ModelOperationResult::RequireReLayout
             }
@@ -407,7 +461,7 @@ impl Model for TextEdit {
                 ModelOperationResult::RequireReLayout
             }
             ModelOperation::DecreaseColScale => {
-                self.config.col_scale -= 0.05;
+                self.config.col_scale = decrease_text_metric(self.config.col_scale);
                 self.buffer_updated = true;
                 ModelOperationResult::RequireReLayout
             }
@@ -1137,6 +1191,18 @@ impl TextEdit {
 
     pub(crate) fn set_world_scale(&mut self, world_scale: [f32; 2]) {
         self.world_scale = world_scale;
+    }
+
+    pub(crate) fn set_overlay_geometry(&mut self, position: Vec3, scale: f32) {
+        self.position
+            .update_duration_and_easing_func(web_time::Duration::ZERO, nenobi::functions::sin_out);
+        self.bound
+            .update_duration_and_easing_func(web_time::Duration::ZERO, nenobi::functions::sin_out);
+        if self.world_scale != [scale; 2] {
+            self.set_world_scale([scale; 2]);
+            self.config_updated = true;
+        }
+        self.set_position(position);
     }
 
     #[inline]

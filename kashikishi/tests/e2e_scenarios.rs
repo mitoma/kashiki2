@@ -339,6 +339,83 @@ fn tag_filter_toggle_preserves_following_rows() {
 
 #[test]
 #[ignore = "GPU が必要なため `mise r e2e` で実行する"]
+fn editor_controls_overlay_changes_the_document_without_taking_focus() {
+    if std::env::var("E2E_HEADED").is_ok_and(|v| v == "1")
+        || std::env::var("E2E_SELECT").is_ok_and(|v| v == "1")
+    {
+        return;
+    }
+    let root = Path::new(env!("CARGO_TARGET_TMPDIR"))
+        .join(format!("editor_controls_{}", std::process::id()));
+    let scenario = root.join("scenario.jsonl");
+    let snapshots = root.join("snapshots");
+    std::fs::create_dir_all(&root).expect("create editor controls test directory");
+    std::fs::write(
+        &scenario,
+        r#"{"Command":["mode","tagbase","None"]}
+{"Command":["tagbase-memo","add-memo","None"]}
+{"ImeInput":"Panel test"}
+{"Command":["action_recorder","wait",{"Integer":1500}]}
+{"Command":["action_recorder","snapshot",{"String":"before"}]}
+{"Command":["kashikishi","toggle-editor-controls","None"]}
+{"Command":["action_recorder","wait",{"Integer":1500}]}
+{"Command":["action_recorder","snapshot",{"String":"open"}]}
+{"Command":["world","move-to-click",{"Point":[200.0,363.0]}]}
+{"Command":["world","move-to-click",{"Point":[342.0,468.0]}]}
+{"Command":["edit","buffer-last","None"]}
+{"ImeInput":"control-panel-focus"}
+{"Command":["action_recorder","wait",{"Integer":1500}]}
+{"Command":["action_recorder","snapshot",{"String":"changed"}]}
+{"Command":["world","move-to-click",{"Point":[342.0,324.0]}]}
+{"Command":["action_recorder","wait",{"Integer":1500}]}
+{"Command":["action_recorder","snapshot",{"String":"closed"}]}
+{"Command":["system","exit","None"]}
+"#,
+    )
+    .expect("write editor controls scenario");
+    run_scenario(&scenario, &snapshots, false, None).expect("run editor controls scenario");
+
+    let read = |name| std::fs::read_to_string(snapshots.join(format!("{name}.txt"))).unwrap();
+    assert_eq!(
+        read("before"),
+        read("open"),
+        "the panel must not take focus"
+    );
+    let changed = read("changed");
+    assert!(changed.contains("[0] TextEdit\n    direction: vertical"));
+    assert!(changed.contains("control-panel-focus"));
+    assert_eq!(changed, read("closed"));
+
+    let read_image = |name| {
+        image::open(snapshots.join(format!("{name}.png")))
+            .unwrap()
+            .to_rgba8()
+    };
+    let [before, open, updated, closed] = ["before", "open", "changed", "closed"].map(read_image);
+    assert_ne!(open.get_pixel(345, 320), before.get_pixel(345, 320));
+    assert_ne!(updated.get_pixel(345, 320), closed.get_pixel(345, 320));
+    for (x, y) in [(240, 363), (345, 330)] {
+        assert_eq!(
+            open.get_pixel(x, y),
+            before.get_pixel(x, y),
+            "button padding at ({x}, {y})"
+        );
+    }
+
+    // 800×600 の画面で、ボタンや文字と重ならない位置から枠の四辺を確認する。
+    for (x, y) in [(12, 420), (387, 420), (120, 283), (120, 587)] {
+        let border = open.get_pixel(x, y);
+        assert_ne!(border, before.get_pixel(x, y), "border at ({x}, {y})");
+        assert_eq!(
+            border,
+            updated.get_pixel(x, y),
+            "updated border at ({x}, {y})"
+        );
+    }
+}
+
+#[test]
+#[ignore = "GPU が必要なため `mise r e2e` で実行する"]
 fn closing_modal_fades_over_the_parent_modal() {
     if std::env::var("E2E_HEADED").is_ok_and(|v| v == "1")
         || std::env::var("E2E_SELECT").is_ok_and(|v| v == "1")

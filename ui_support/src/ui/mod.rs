@@ -1,4 +1,5 @@
 mod card;
+mod controls;
 mod file_chooser;
 mod select_option;
 mod selectbox;
@@ -12,6 +13,7 @@ mod view_element_state;
 use std::{cmp::Ordering, sync::mpsc::Receiver};
 
 pub use card::{Card, CardAnchor};
+pub use controls::{ControlClick, ControlRow, OverlayControls};
 pub use file_chooser::FileChooser;
 pub use select_option::SelectOption;
 pub use selectbox::SelectBox;

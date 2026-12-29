@@ -63,6 +63,7 @@ C-Z K   categorized-memo:remove-memo
 C-Z K   tagbase-memo:close-memo
 C-X C M categorized-memo:move-category-ui
 F10     kashikishi:toggle-info-panel
+F9      kashikishi:toggle-editor-controls
 
 C-X C-F kashikishi:open-file-ui
 C-X C-F tagbase-memo:open-memo-ui

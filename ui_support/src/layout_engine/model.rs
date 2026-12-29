@@ -277,7 +277,18 @@ fn project_model_quad(
     (center, quad)
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct TextEditControls {
+    pub direction: Direction,
+    pub font_size: f32,
+    pub glyph_width: f32,
+    pub line_spacing: f32,
+}
+
 pub trait Model {
+    fn text_edit_controls(&self) -> Option<TextEditControls> {
+        None
+    }
     // モデルの位置を設定する
     fn set_position(&mut self, position: Vec3);
     // モデルの位置を返す
@@ -350,6 +361,8 @@ pub trait Model {
 
 pub enum ModelOperation {
     ChangeDirection(Option<Direction>),
+    IncreaseFontSize,
+    DecreaseFontSize,
     // 行間を増加させる
     IncreaseRowInterval,
     // 行間を減少させる

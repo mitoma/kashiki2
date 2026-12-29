@@ -208,5 +208,20 @@
         "namespace": "world",
         "name": "camera-move-right",
         "description": "カメラを右に移動する"
+    },
+    {
+        "namespace": "world",
+        "name": "toggle-camera-follow",
+        "description": "カメラのキャレット追従を切り替え"
+    },
+    {
+        "namespace": "world",
+        "name": "increase-font-size",
+        "description": "文字サイズを大きく"
+    },
+    {
+        "namespace": "world",
+        "name": "decrease-font-size",
+        "description": "文字サイズを小さく"
     }
 ]

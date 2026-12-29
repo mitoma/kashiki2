@@ -22,7 +22,7 @@ use crate::{
 
 use crate::{
     camera::{Camera, CameraAdjustment, CameraOperation},
-    layout_engine::{ImeCursorArea, Model, ModelOperation, WorldLayout},
+    layout_engine::{ImeCursorArea, Model, ModelOperation, TextEditControls, WorldLayout},
 };
 
 // 画面全体を表す
@@ -106,6 +106,13 @@ pub trait World {
 
     fn editor_operation(&mut self, op: &EditorOperation);
     fn model_operation(&mut self, op: &ModelOperation);
+    fn text_edit_controls(&self) -> Option<TextEditControls> {
+        None
+    }
+    fn camera_follow(&self) -> bool {
+        true
+    }
+    fn toggle_camera_follow(&mut self) {}
     fn current_string(&self) -> String;
     fn strings(&self) -> Vec<String>;
     fn chars(&self) -> HashSet<char>;
