@@ -147,6 +147,22 @@ mod tests {
         }
     }
 
+    fn close_pairing_gaps(curves: &[Curve]) -> Vec<Curve> {
+        let line = |start: [f32; 2], end: [f32; 2]| Curve {
+            start,
+            control: std::array::from_fn(|axis| (start[axis] + end[axis]) * 0.5),
+            end,
+        };
+        curves
+            .iter()
+            .enumerate()
+            .flat_map(|(index, curve)| {
+                let next = curves[(index + 1) % curves.len()].start;
+                [*curve, line(curve.end, next)]
+            })
+            .collect()
+    }
+
     fn polygon(builder: &mut VectorVertexBuilder, points: &[[f32; 2]]) {
         builder.move_to(points[0][0], points[0][1]);
         for point in &points[1..] {
@@ -226,6 +242,18 @@ mod tests {
         // 先頭と末尾にまとまらず、元の曲線の間に挟まる
         assert!(!degenerate[0]);
         assert!(degenerate.windows(2).any(|pair| pair == [true, false]));
+    }
+
+    #[test]
+    fn closing_pairing_gaps_preserves_a_closed_path_during_morph() {
+        let from = triangle();
+        let to = glyph_with_two_contours();
+        for pairing in [MorphPairing::Proportional, MorphPairing::TailPadding] {
+            for t in [0.0, 0.25, 0.5, 0.75, 1.0] {
+                assert_closed_chain(&close_pairing_gaps(&morph(&from, &to, t, pairing)));
+                assert_closed_chain(&close_pairing_gaps(&morph(&to, &from, t, pairing)));
+            }
+        }
     }
 
     #[test]

@@ -258,12 +258,26 @@ mod tests {
             self.inner.update(context);
             self.updates += 1;
             let snapshot = match self.updates {
-                7 => Some("middle"),
-                14 => Some("end"),
+                8 => Some("middle"),
+                15 => Some("end"),
                 _ => None,
             };
             if let Some(name) = snapshot {
                 context.register_action(snapshot_action(name));
+            }
+            if self.updates == 17 {
+                self.inner
+                    .glyphs
+                    .retain(|glyphs| glyphs.morph_from.is_none());
+                let mut target = GlyphInstances::new('B', context.device());
+                target.push(InstanceAttributes {
+                    position: (0.25, 0.0, 0.0).into(),
+                    instance_scale: [0.45, 0.45],
+                    color: context.color_theme().yellow().get_color(),
+                    ..Default::default()
+                });
+                self.inner.glyphs.push(target);
+                context.register_action(snapshot_action("normal-end"));
             }
         }
 
@@ -311,7 +325,7 @@ mod tests {
             support,
             HeadlessOptions {
                 frame_gain: Duration::from_millis(100),
-                max_frames: 16,
+                max_frames: 18,
             },
             |snapshot| {
                 snapshots.insert(snapshot.name, snapshot.image.into_raw());
@@ -321,6 +335,7 @@ mod tests {
         let start = snapshots.get("start").expect("start snapshot");
         let middle = snapshots.get("middle").expect("middle snapshot");
         let end = snapshots.get("end").expect("end snapshot");
+        let normal_end = snapshots.get("normal-end").expect("normal-end snapshot");
         let changed_pixels = |left: &[u8], right: &[u8]| {
             let (left_pixels, left_remainder) = left.as_chunks::<4>();
             let (right_pixels, right_remainder) = right.as_chunks::<4>();
@@ -338,6 +353,11 @@ mod tests {
         assert!(
             changed_pixels(middle, end) > 0,
             "the morph did not change between t=800ms and t=1500ms"
+        );
+        assert_eq!(
+            changed_pixels(end, normal_end),
+            0,
+            "the morphed endpoint differs from the normal target glyph"
         );
     }
 }

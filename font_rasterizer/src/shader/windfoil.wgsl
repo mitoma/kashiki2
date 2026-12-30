@@ -892,6 +892,10 @@ fn point_curve(point: vec2<f32>) -> Curve {
     return Curve(point, point, point);
 }
 
+fn line_curve(start: vec2<f32>, end: vec2<f32>) -> Curve {
+    return Curve(start, (start + end) * 0.5, end);
+}
+
 fn curve_center(curve: Curve) -> vec2<f32> {
     return (curve.start + curve.control + curve.end) / 3.0;
 }
@@ -997,34 +1001,63 @@ fn monotone_winding(
     return monotone_crossing(start, control, end);
 }
 
+fn morph_curve_winding(curve: Curve, center: vec2<f32>, footprint: vec2<f32>, antialiasing: bool) -> f32 {
+    let half_size = footprint * 0.5;
+    let start = curve.start - center;
+    let control = curve.control - center;
+    let end = curve.end - center;
+    // 制御点の凸包がフットプリントより左、または上下に外れていれば寄与しない
+    let lowest = min(min(start, control), end);
+    let highest = max(max(start, control), end);
+    if highest.x <= -half_size.x || lowest.y >= half_size.y || highest.y <= -half_size.y { return 0.0; }
+    let splits = monotone_splits(Curve(start, control, end));
+    var winding = 0.0;
+    if splits.x > 0.0 {
+        let part = sub_curve(Curve(start, control, end), 0.0, splits.x);
+        winding += monotone_winding(part.start, part.control, part.end, half_size, antialiasing);
+    }
+    if splits.y > splits.x {
+        let part = sub_curve(Curve(start, control, end), splits.x, splits.y);
+        winding += monotone_winding(part.start, part.control, part.end, half_size, antialiasing);
+    }
+    if splits.y < 1.0 {
+        let part = sub_curve(Curve(start, control, end), splits.y, 1.0);
+        winding += monotone_winding(part.start, part.control, part.end, half_size, antialiasing);
+    }
+    return winding;
+}
+
 /// AA ありなら footprint 内の巻き数の平均、なしならピクセル中心での巻き数を返す。
 fn morph_winding(input: WindfoilOutput, center: vec2<f32>, footprint: vec2<f32>, antialiasing: bool) -> f32 {
     let longest = max(path_header.chain_count, morph_header.chain_count);
     let tail_padding = bit_check(input.morph_flags, MORPH_TAIL_PADDING_BIT);
-    let half_size = footprint * 0.5;
+    var first_start = vec2<f32>(0.0);
+    var previous_end = vec2<f32>(0.0);
     var winding = 0.0;
     for (var j = 0u; j < longest; j += 1u) {
         let curve = morph_pair_curve(j, longest, input.morph_t, tail_padding);
-        let start = curve.start - center;
-        let control = curve.control - center;
-        let end = curve.end - center;
-        // 制御点の凸包がフットプリントより左、または上下に外れていれば寄与しない
-        let lowest = min(min(start, control), end);
-        let highest = max(max(start, control), end);
-        if highest.x <= -half_size.x || lowest.y >= half_size.y || highest.y <= -half_size.y { continue; }
-        let splits = monotone_splits(Curve(start, control, end));
-        if splits.x > 0.0 {
-            let part = sub_curve(Curve(start, control, end), 0.0, splits.x);
-            winding += monotone_winding(part.start, part.control, part.end, half_size, antialiasing);
+        if j == 0u {
+            first_start = curve.start;
+        } else {
+            // 重心への退化で隣接する曲線間に生じた隙間も閉じてから積分する。
+            // t=0/1 の重心への往復線は逆向きになるため打ち消し合う。
+            winding += morph_curve_winding(
+                line_curve(previous_end, curve.start),
+                center,
+                footprint,
+                antialiasing,
+            );
         }
-        if splits.y > splits.x {
-            let part = sub_curve(Curve(start, control, end), splits.x, splits.y);
-            winding += monotone_winding(part.start, part.control, part.end, half_size, antialiasing);
-        }
-        if splits.y < 1.0 {
-            let part = sub_curve(Curve(start, control, end), splits.y, 1.0);
-            winding += monotone_winding(part.start, part.control, part.end, half_size, antialiasing);
-        }
+        winding += morph_curve_winding(curve, center, footprint, antialiasing);
+        previous_end = curve.end;
+    }
+    if longest != 0u {
+        winding += morph_curve_winding(
+            line_curve(previous_end, first_start),
+            center,
+            footprint,
+            antialiasing,
+        );
     }
     if antialiasing {
         return winding / (footprint.x * footprint.y);
