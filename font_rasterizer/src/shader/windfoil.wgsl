@@ -942,18 +942,18 @@ fn sub_curve(curve: Curve, first: f32, last: f32) -> Curve {
     return Curve(start, start + derivative * ((last - first) * 0.5), end);
 }
 
+fn monotone_split(start: f32, control: f32, end: f32) -> f32 {
+    let denominator = start - 2.0 * control + end;
+    if denominator == 0.0 { return 1.0; }
+    let parameter = (start - control) / denominator;
+    return select(1.0, parameter, parameter > 0.0 && parameter < 1.0);
+}
+
 /// 各軸で単調になるように曲線を分ける位置 (最大 2 つ)。使わない位置は 1 になる。
 fn monotone_splits(curve: Curve) -> vec2<f32> {
-    let denominator = curve.start - 2.0 * curve.control + curve.end;
-    let numerator = curve.start - curve.control;
-    var splits = vec2<f32>(1.0);
-    for (var axis = 0u; axis < 2u; axis += 1u) {
-        if denominator[axis] != 0.0 {
-            let parameter = numerator[axis] / denominator[axis];
-            if parameter > 0.0 && parameter < 1.0 { splits[axis] = parameter; }
-        }
-    }
-    return vec2<f32>(min(splits.x, splits.y), max(splits.x, splits.y));
+    let x = monotone_split(curve.start.x, curve.control.x, curve.end.x);
+    let y = monotone_split(curve.start.y, curve.control.y, curve.end.y);
+    return vec2<f32>(min(x, y), max(x, y));
 }
 
 /// 単調な曲線 1 つ分の、フットプリント [-half_size, half_size] 内での巻き数の積分。
@@ -979,6 +979,19 @@ fn monotone_crossing(start: vec2<f32>, control: vec2<f32>, end: vec2<f32>) -> f3
     return 0.0;
 }
 
+fn monotone_winding(
+    start: vec2<f32>,
+    control: vec2<f32>,
+    end: vec2<f32>,
+    half_size: vec2<f32>,
+    antialiasing: bool,
+) -> f32 {
+    if antialiasing {
+        return monotone_area(start, control, end, half_size);
+    }
+    return monotone_crossing(start, control, end);
+}
+
 /// AA ありなら footprint 内の巻き数の平均、なしならピクセル中心での巻き数を返す。
 fn morph_winding(input: WindfoilOutput, center: vec2<f32>, footprint: vec2<f32>, antialiasing: bool) -> f32 {
     let longest = max(path_header.chain_count, morph_header.chain_count);
@@ -995,15 +1008,17 @@ fn morph_winding(input: WindfoilOutput, center: vec2<f32>, footprint: vec2<f32>,
         let highest = max(max(start, control), end);
         if highest.x <= -half_size.x || lowest.y >= half_size.y || highest.y <= -half_size.y { continue; }
         let splits = monotone_splits(Curve(start, control, end));
-        let parameters = array<f32, 4>(0.0, splits.x, splits.y, 1.0);
-        for (var piece = 0u; piece < 3u; piece += 1u) {
-            if parameters[piece + 1u] <= parameters[piece] { continue; }
-            let part = sub_curve(Curve(start, control, end), parameters[piece], parameters[piece + 1u]);
-            if antialiasing {
-                winding += monotone_area(part.start, part.control, part.end, half_size);
-            } else {
-                winding += monotone_crossing(part.start, part.control, part.end);
-            }
+        if splits.x > 0.0 {
+            let part = sub_curve(Curve(start, control, end), 0.0, splits.x);
+            winding += monotone_winding(part.start, part.control, part.end, half_size, antialiasing);
+        }
+        if splits.y > splits.x {
+            let part = sub_curve(Curve(start, control, end), splits.x, splits.y);
+            winding += monotone_winding(part.start, part.control, part.end, half_size, antialiasing);
+        }
+        if splits.y < 1.0 {
+            let part = sub_curve(Curve(start, control, end), splits.y, 1.0);
+            winding += monotone_winding(part.start, part.control, part.end, half_size, antialiasing);
         }
     }
     if antialiasing {
