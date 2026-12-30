@@ -130,9 +130,12 @@
 - `decisions/e2e-performance.md` を draft（保留）として追加し、`index.md` に追記
 - 残課題: 対応する場合は release + `WGPU_DEBUG=1` を第一候補として再検討する
 
-## [2026-12-30] refactor | グリフ間モーフィング
+## [2026-12-30] feat | グリフ間モーフィング
 
 - `font_rasterizer` の windfoil.wgsl / windfoil.rs / morph.rs を読み、GPU 上のグリフ間モーフィングを追加
+- CPU で対応付ける比較方式を `GlyphInstances::new_morph_cpu` として追加。連鎖の始点を近似弧長上で位置合わせし、両側の曲線境界の和集合で同数の 1:1 対応列を作る
+- CPU 対応済み連鎖は通常の `chain()` を再適用せず binding 3 に登録し、文字ペア・描画方向ごとに bind group をキャッシュする
+- `font_rasterizer_example` で GPU / CPU の同じ文字ペアを交互に表示できるようにし、headless WebGPU で CPU 方式の `t=1` と通常描画のピクセル一致を確認
 - `concepts/text-rendering-pipeline.md` にモーフ経路 (連鎖化・index の対応付け・別 pipeline) を追記
 - 残課題: GPU での見た目と性能の確認、ui_support / kashikishi への組み込み
 

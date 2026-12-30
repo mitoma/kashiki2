@@ -1,9 +1,11 @@
-use std::fs;
+use std::{fs, rc::Rc};
 
 use crate::{
     buffer_upload::upload_buffer,
     debug_mode::DEBUG_FLAGS,
+    glyph_vertex_buffer::{CpuMorphCache, CpuMorphPaths, Direction, GlyphVertexBuffer},
     gpu_timer::{GpuPass, GpuTimer},
+    morph::pair_chains_on_cpu,
     overlap_bind_group::OverlapBindGroup,
     rasterizer_pipeline::Buffers,
     screen_bind_group::ScreenBindGroup,
@@ -276,10 +278,17 @@ impl RasterizerRenderrer {
                     let morph_from = instance
                         .morph_from
                         .and_then(|from| vertices.windfoil_draw_info(&from, &instance.direction));
+                    let paired = instance
+                        .morph_from
+                        .filter(|_| instance.pairs_on_cpu())
+                        .and_then(|from| {
+                            self.cpu_morph_draw_info(vertices, from, instance.c, instance.direction)
+                        });
                     // モーフィングは単色のグリフ同士だけ。それ以外は変形後のグリフをそのまま描く。
-                    let paths = match (morph_from, paths) {
-                        (Some([from]), [to]) => DrawPaths::Morph { from, to },
-                        _ => DrawPaths::Layers(paths),
+                    let paths = match (paired, morph_from, paths) {
+                        (Some(paths), _, _) => DrawPaths::CpuMorph(paths),
+                        (_, Some([from]), [to]) => DrawPaths::Morph { from, to },
+                        (_, _, _) => DrawPaths::Layers(paths),
                     };
                     draws.push(Draw {
                         paths,
@@ -335,7 +344,8 @@ impl RasterizerRenderrer {
                     pass.set_vertex_buffer(1, buffer.slice(offset..offset + size));
                     last_batch_index = Some(draw.batch_index);
                 }
-                let is_morph = matches!(draw.paths, DrawPaths::Morph { .. });
+                let is_morph =
+                    matches!(draw.paths, DrawPaths::Morph { .. } | DrawPaths::CpuMorph(_));
                 if morphing != Some(is_morph) {
                     pass.set_pipeline(if is_morph {
                         &self.morph_pipeline
@@ -361,6 +371,11 @@ impl RasterizerRenderrer {
                     DrawPaths::Morph { from, to } => {
                         pass.set_bind_group(1, from, &[]);
                         pass.set_bind_group(2, to, &[]);
+                        draw_paths(&mut pass);
+                    }
+                    DrawPaths::CpuMorph(ref paths) => {
+                        pass.set_bind_group(1, &paths.from, &[]);
+                        pass.set_bind_group(2, &paths.to, &[]);
                         draw_paths(&mut pass);
                     }
                 }
@@ -391,6 +406,46 @@ impl RasterizerRenderrer {
         );
         pass.draw_indexed(self.resolve_vertices.index_range.clone(), 0, 0..1);
     }
+
+    fn cpu_morph_draw_info(
+        &self,
+        vertices: &GlyphVertexBuffer,
+        from: char,
+        to: char,
+        direction: Direction,
+    ) -> Option<Rc<CpuMorphPaths>> {
+        let key = (from, to);
+        if let Some(cached) = vertices.cached_cpu_morph_paths(from, to, direction) {
+            return match cached {
+                CpuMorphCache::Ready(paths) => Some(paths),
+                CpuMorphCache::Failed => None,
+            };
+        }
+
+        let (from, to) = vertices.windfoil_morph_geometry(from, to, direction)?;
+        let (from, to) = pair_chains_on_cpu(from, to);
+        let paths: Result<Rc<CpuMorphPaths>, crate::errors::FontRasterizerError> = (|| {
+            let from = windfoil::upload_prechained(&self.device, &self.queue, &from, None)?;
+            let to = windfoil::upload_prechained(&self.device, &self.queue, &to, None)?;
+            Ok(Rc::new(CpuMorphPaths { from, to }))
+        })();
+        match paths {
+            Ok(paths) => {
+                vertices.cache_cpu_morph_paths(
+                    key.0,
+                    key.1,
+                    direction,
+                    CpuMorphCache::Ready(Rc::clone(&paths)),
+                );
+                Some(paths)
+            }
+            Err(error) => {
+                log::error!("CPU モーフィング用の輪郭を登録できません: {error}");
+                vertices.cache_cpu_morph_paths(key.0, key.1, direction, CpuMorphCache::Failed);
+                None
+            }
+        }
+    }
 }
 
 enum DrawPaths<'a> {
@@ -401,6 +456,8 @@ enum DrawPaths<'a> {
         from: &'a wgpu::BindGroup,
         to: &'a wgpu::BindGroup,
     },
+    /// CPU で 1:1 対応した変形前と変形後のグリフ
+    CpuMorph(Rc<CpuMorphPaths>),
 }
 
 struct Draw<'a> {

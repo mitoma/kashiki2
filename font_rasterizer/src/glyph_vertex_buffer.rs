@@ -1,4 +1,10 @@
-use std::{collections::HashSet, fmt::Debug, sync::Arc};
+use std::{
+    cell::RefCell,
+    collections::{BTreeMap, HashSet},
+    fmt::Debug,
+    rc::Rc,
+    sync::Arc,
+};
 
 use font_collector::FontData;
 use log::debug;
@@ -8,7 +14,8 @@ use crate::{
     char_width_calcurator::{CharWidth, CharWidthCalculator},
     errors::FontRasterizerError,
     font_converter::{FontVertexConverter, GlyphVertex},
-    vector_vertex_buffer::VectorVertexBuffer,
+    vector_vertex::QuadraticCurve,
+    vector_vertex_buffer::{VectorVertexBuffer, WindfoilGeometry},
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Default)]
@@ -27,12 +34,24 @@ impl Direction {
     }
 }
 
+#[derive(Clone)]
+pub(crate) enum CpuMorphCache {
+    Ready(Rc<CpuMorphPaths>),
+    Failed,
+}
+
+pub(crate) struct CpuMorphPaths {
+    pub(crate) from: wgpu::BindGroup,
+    pub(crate) to: wgpu::BindGroup,
+}
+
 pub struct GlyphVertexBuffer {
     font_vertex_converter: FontVertexConverter,
     char_width_calculator: Arc<CharWidthCalculator>,
 
     registerd_chars: HashSet<char>,
     vector_vertex_buffer: VectorVertexBuffer<(char, Direction)>,
+    cpu_morph_paths: RefCell<BTreeMap<(char, char, Direction), CpuMorphCache>>,
 }
 
 impl GlyphVertexBuffer {
@@ -46,7 +65,8 @@ impl GlyphVertexBuffer {
             font_vertex_converter,
             char_width_calculator,
             registerd_chars: HashSet::new(),
-            vector_vertex_buffer: VectorVertexBuffer::new(),
+            vector_vertex_buffer: VectorVertexBuffer::new_with_geometry(),
+            cpu_morph_paths: RefCell::new(BTreeMap::new()),
         }
     }
 
@@ -60,7 +80,8 @@ impl GlyphVertexBuffer {
         queue: &wgpu::Queue,
     ) -> Result<(), FontRasterizerError> {
         let chars = std::mem::take(&mut self.registerd_chars);
-        self.vector_vertex_buffer = VectorVertexBuffer::new();
+        self.vector_vertex_buffer = VectorVertexBuffer::new_with_geometry();
+        self.cpu_morph_paths.get_mut().clear();
         self.append_chars(device, queue, chars)
     }
 
@@ -78,6 +99,62 @@ impl GlyphVertexBuffer {
         }
         self.vector_vertex_buffer
             .windfoil_draw_info(&(*c, Direction::Horizontal))
+    }
+
+    pub(crate) fn windfoil_morph_geometry(
+        &self,
+        from: char,
+        to: char,
+        direction: Direction,
+    ) -> Option<(&[QuadraticCurve], &[QuadraticCurve])> {
+        let from = self.windfoil_geometry(from, direction)?;
+        let to = self.windfoil_geometry(to, direction)?;
+        let [from] = from else {
+            return None;
+        };
+        let [to] = to else {
+            return None;
+        };
+        if from.layer_color.is_some() || to.layer_color.is_some() {
+            return None;
+        }
+        Some((&from.curves, &to.curves))
+    }
+
+    pub(crate) fn cached_cpu_morph_paths(
+        &self,
+        from: char,
+        to: char,
+        direction: Direction,
+    ) -> Option<CpuMorphCache> {
+        self.cpu_morph_paths
+            .borrow()
+            .get(&(from, to, direction))
+            .cloned()
+    }
+
+    pub(crate) fn cache_cpu_morph_paths(
+        &self,
+        from: char,
+        to: char,
+        direction: Direction,
+        paths: CpuMorphCache,
+    ) {
+        self.cpu_morph_paths
+            .borrow_mut()
+            .insert((from, to, direction), paths);
+    }
+
+    fn windfoil_geometry(&self, c: char, direction: Direction) -> Option<&[WindfoilGeometry]> {
+        if direction == Direction::Vertical
+            && let Some(geometry) = self
+                .vector_vertex_buffer
+                .windfoil_geometry(&(c, Direction::Vertical))
+        {
+            return Some(geometry);
+        }
+        self.vector_vertex_buffer
+            .windfoil_geometry(&(c, Direction::Horizontal))
     }
 
     pub fn append_chars(

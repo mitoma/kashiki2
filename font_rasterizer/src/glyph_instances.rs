@@ -8,6 +8,7 @@ pub struct GlyphInstances {
     pub direction: Direction,
     /// Some ならこの文字から `c` へモーフィングするインスタンス群。
     pub morph_from: Option<char>,
+    pair_on_cpu: bool,
     instances: VectorInstances<char>,
 }
 
@@ -17,6 +18,7 @@ impl GlyphInstances {
             c,
             direction: Direction::Horizontal,
             morph_from: None,
+            pair_on_cpu: false,
             instances: VectorInstances::new(c, device),
         }
     }
@@ -33,6 +35,22 @@ impl GlyphInstances {
             morph_from: Some(from),
             ..Self::new(to, device)
         }
+    }
+
+    /// CPU で 2 つの輪郭を弧長に沿って 1:1 対応させてから描くインスタンス群を作る。
+    ///
+    /// 対応済みの連鎖は最初の描画時に GPU へ upload され、ペア単位でキャッシュされる。
+    /// `MorphTiming::pairing` は GPU の未対応付けモード向けで、CPU 対応では曲線数が同じため
+    /// 影響しない。
+    pub fn new_morph_cpu(from: char, to: char, device: &wgpu::Device) -> Self {
+        Self {
+            pair_on_cpu: true,
+            ..Self::new_morph(from, to, device)
+        }
+    }
+
+    pub(crate) fn pairs_on_cpu(&self) -> bool {
+        self.pair_on_cpu
     }
 
     pub fn set_direction(&mut self, direction: &Direction) {

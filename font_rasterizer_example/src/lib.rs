@@ -62,23 +62,37 @@ struct SingleCharCallback {
     morph_index: usize,
 }
 
-/// 右クリックで順に切り替えるモーフィングの (変形前, 変形後, 対応付けの規則)。
-const MORPHS: &[(char, char, MorphPairing)] = &[
-    ('A', 'B', MorphPairing::Proportional),
-    ('1', '2', MorphPairing::Proportional),
-    ('i', 'o', MorphPairing::Proportional),
-    ('あ', 'ア', MorphPairing::Proportional),
-    ('永', '炊', MorphPairing::Proportional),
-    ('A', 'B', MorphPairing::TailPadding),
-    ('i', 'o', MorphPairing::TailPadding),
-    ('あ', 'ア', MorphPairing::TailPadding),
-    ('永', '炊', MorphPairing::TailPadding),
+#[derive(Clone, Copy, Debug)]
+enum DemoPairing {
+    Gpu(MorphPairing),
+    Cpu,
+}
+
+/// 右クリックで順に切り替えるモーフィングの (変形前, 変形後, 対応付け)。
+const MORPHS: &[(char, char, DemoPairing)] = &[
+    ('A', 'B', DemoPairing::Gpu(MorphPairing::Proportional)),
+    ('A', 'B', DemoPairing::Cpu),
+    ('1', '2', DemoPairing::Gpu(MorphPairing::Proportional)),
+    ('1', '2', DemoPairing::Cpu),
+    ('i', 'o', DemoPairing::Gpu(MorphPairing::Proportional)),
+    ('i', 'o', DemoPairing::Cpu),
+    ('あ', 'ア', DemoPairing::Gpu(MorphPairing::Proportional)),
+    ('あ', 'ア', DemoPairing::Cpu),
+    ('永', '炊', DemoPairing::Gpu(MorphPairing::Proportional)),
+    ('永', '炊', DemoPairing::Cpu),
+    ('A', 'B', DemoPairing::Gpu(MorphPairing::TailPadding)),
+    ('i', 'o', DemoPairing::Gpu(MorphPairing::TailPadding)),
+    ('あ', 'ア', DemoPairing::Gpu(MorphPairing::TailPadding)),
+    ('永', '炊', DemoPairing::Gpu(MorphPairing::TailPadding)),
 ];
 
 fn morph_glyphs(context: &UiContext, index: usize) -> GlyphInstances {
     let (from, to, pairing) = MORPHS[index];
     info!("morph:{from} -> {to} ({pairing:?})");
-    let mut instance = GlyphInstances::new_morph(from, to, context.device());
+    let mut instance = match pairing {
+        DemoPairing::Gpu(_) => GlyphInstances::new_morph(from, to, context.device()),
+        DemoPairing::Cpu => GlyphInstances::new_morph_cpu(from, to, context.device()),
+    };
     // 往復を繰り返して変形の途中を観察しやすくする
     let easing = MotionFlags::builder()
         .motion_type(MotionType::EaseInOut(EasingFuncType::Cubic, true))
@@ -88,10 +102,13 @@ fn morph_glyphs(context: &UiContext, index: usize) -> GlyphInstances {
         position: (0.25, 0.0, 0.0).into(),
         instance_scale: [0.45, 0.45],
         color: context.color_theme().yellow().get_color(),
-        morph: Some(
-            MorphTiming::new(easing, now_millis(), Duration::from_millis(3000))
-                .with_pairing(pairing),
-        ),
+        morph: Some(match pairing {
+            DemoPairing::Gpu(pairing) => {
+                MorphTiming::new(easing, now_millis(), Duration::from_millis(3000))
+                    .with_pairing(pairing)
+            }
+            DemoPairing::Cpu => MorphTiming::new(easing, now_millis(), Duration::from_millis(3000)),
+        }),
         ..Default::default()
     });
     context.register_string([from, to].into_iter().collect());
@@ -298,19 +315,16 @@ mod tests {
         }
     }
 
-    #[test]
-    #[ignore = "requires a WebGPU adapter"]
-    fn headless_morph_changes_rendered_pixels() {
+    fn headless_morph_snapshots(morph_index: usize) -> BTreeMap<String, Vec<u8>> {
         let _ = env_logger::builder().is_test(true).try_init();
         let window_size = WindowSize::new(800, 600);
+        let mut inner = SingleCharCallback::new(window_size);
+        inner.morph_index = morph_index;
         let support = SimpleStateSupport {
             window_icon: None,
             window_title: "Morph test".to_string(),
             window_size,
-            callback: Box::new(MorphSnapshotCallback {
-                inner: SingleCharCallback::new(window_size),
-                updates: 0,
-            }),
+            callback: Box::new(MorphSnapshotCallback { inner, updates: 0 }),
             quarity: Quarity::Middle,
             color_theme: ColorTheme::SolarizedDark,
             flags: Flags::DEFAULT,
@@ -331,7 +345,10 @@ mod tests {
                 snapshots.insert(snapshot.name, snapshot.image.into_raw());
             },
         ));
+        snapshots
+    }
 
+    fn assert_headless_morph(snapshots: BTreeMap<String, Vec<u8>>) {
         let start = snapshots.get("start").expect("start snapshot");
         let middle = snapshots.get("middle").expect("middle snapshot");
         let end = snapshots.get("end").expect("end snapshot");
@@ -359,5 +376,21 @@ mod tests {
             0,
             "the morphed endpoint differs from the normal target glyph"
         );
+    }
+
+    #[test]
+    #[ignore = "requires a WebGPU adapter"]
+    fn headless_morph_changes_rendered_pixels() {
+        assert_headless_morph(headless_morph_snapshots(0));
+    }
+
+    #[test]
+    #[ignore = "requires a WebGPU adapter"]
+    fn headless_cpu_morph_changes_rendered_pixels() {
+        let cpu_index = MORPHS
+            .iter()
+            .position(|(_, _, pairing)| matches!(pairing, DemoPairing::Cpu))
+            .expect("CPU morph demo");
+        assert_headless_morph(headless_morph_snapshots(cpu_index));
     }
 }

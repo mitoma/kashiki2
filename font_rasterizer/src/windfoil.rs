@@ -110,6 +110,26 @@ pub(crate) fn upload(
     raw: &[Curve],
     layer_color: Option<[f32; 4]>,
 ) -> Result<wgpu::BindGroup, FontRasterizerError> {
+    upload_with_chain(device, queue, raw, chain(raw), layer_color)
+}
+
+/// CPU で対応付け済みの閉じた曲線列を、再度連鎖化せず morph binding へ登録する。
+pub(crate) fn upload_prechained(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    raw: &[Curve],
+    layer_color: Option<[f32; 4]>,
+) -> Result<wgpu::BindGroup, FontRasterizerError> {
+    upload_with_chain(device, queue, raw, raw.to_vec(), layer_color)
+}
+
+fn upload_with_chain(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    raw: &[Curve],
+    mut chain: Vec<Curve>,
+    layer_color: Option<[f32; 4]>,
+) -> Result<wgpu::BindGroup, FontRasterizerError> {
     let mut pieces = Vec::new();
     for curve in raw {
         curve.monotone(&mut pieces);
@@ -119,7 +139,6 @@ pub(crate) fn upload(
         header.has_layer_color = 1;
         header.layer_color = color;
     }
-    let mut chain = chain(raw);
     header.chain_count = chain.len() as u32;
     // 長さ 0 の storage buffer は bind できないため、空のグリフにはダミーの曲線を置く。
     for curves in [&mut atlas, &mut chain] {
