@@ -255,15 +255,24 @@ impl RasterizerRenderrer {
         for (batch_index, buffers) in buffers.iter().enumerate() {
             if let Some((vertices, instances)) = buffers.vector_buffers {
                 for instance in instances {
-                    if let Some(paths) = vertices.windfoil_draw_info(&instance.key) {
-                        draws.push(Draw {
-                            paths: DrawPaths::Layers(paths),
-                            source: instance.to_wgpu_buffer(),
-                            count: instance.len() as u32,
-                            may_warp: instance.may_warp(),
-                            batch_index,
-                        });
-                    }
+                    let Some(paths) = vertices.windfoil_draw_info(&instance.key) else {
+                        continue;
+                    };
+                    let morph_from = instance
+                        .morph_from
+                        .as_ref()
+                        .and_then(|from| vertices.windfoil_draw_info(from));
+                    let paths = match (morph_from, paths) {
+                        (Some([from]), [to]) => DrawPaths::Morph { from, to },
+                        _ => DrawPaths::Layers(paths),
+                    };
+                    draws.push(Draw {
+                        paths,
+                        source: instance.to_wgpu_buffer(),
+                        count: instance.len() as u32,
+                        may_warp: instance.may_warp(),
+                        batch_index,
+                    });
                 }
             }
 

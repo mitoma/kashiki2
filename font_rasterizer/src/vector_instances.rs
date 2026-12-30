@@ -25,7 +25,9 @@ pub struct InstanceAttributes {
     pub start_time: u32,
     pub gain: f32,
     pub duration: Duration,
-    /// グリフ間のモーフィングの進行。モーフ用のインスタンス (`GlyphInstances::new_morph`) でだけ使う。
+    /// ベクトル図形間のモーフィングの進行。
+    ///
+    /// `GlyphInstances::new_morph` または `VectorInstances::new_morph` で作ったインスタンスで使う。
     pub morph: Option<MorphTiming>,
 }
 
@@ -217,6 +219,7 @@ impl InstanceRaw {
 
 pub struct VectorInstances<T> {
     pub key: T,
+    pub morph_from: Option<T>,
     values: BTreeMap<InstanceKey, InstanceAttributes>,
     device: wgpu::Device,
     buffer_size: u64,
@@ -235,6 +238,7 @@ where
         Self {
             buffer: Self::create_buffer(&key, device, 1),
             key,
+            morph_from: None,
             values: BTreeMap::new(),
             device: device.clone(),
             buffer_size: 1,
@@ -242,6 +246,13 @@ where
             monotonic_key: 0,
             may_warp: false,
         }
+    }
+
+    /// `from` の輪郭から `to` の輪郭へモーフィングするインスタンス群を作る。
+    pub fn new_morph(from: T, to: T, device: &wgpu::Device) -> Self {
+        let mut instances = Self::new(to, device);
+        instances.morph_from = Some(from);
+        instances
     }
 
     fn create_buffer(key: &T, device: &wgpu::Device, buffer_size: u64) -> wgpu::Buffer {
