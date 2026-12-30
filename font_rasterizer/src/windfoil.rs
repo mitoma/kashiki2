@@ -13,9 +13,16 @@ struct Header {
     /// 1 ならインスタンスの色の代わりに `layer_color` で塗る（カラーグリフのレイヤー）。
     has_layer_color: u32,
     layer_color: [f32; 4],
-    /// モーフィング用の連鎖 (`chain`) に含まれる曲線数。
-    chain_count: u32,
+    /// モーフィング用のパス数。
+    morph_path_count: u32,
     _padding: [u32; 3],
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, bytemuck::Pod, bytemuck::Zeroable)]
+#[repr(C)]
+pub(crate) struct MorphPath {
+    pub(crate) curve_offset: u32,
+    pub(crate) curve_count: u32,
 }
 
 fn bands(pieces: &[Curve]) -> (Header, Vec<Curve>, Vec<[u32; 2]>) {
@@ -76,7 +83,7 @@ fn bands(pieces: &[Curve]) -> (Header, Vec<Curve>, Vec<[u32; 2]>) {
             inverse_height,
             has_layer_color: 0,
             layer_color: [0.0; 4],
-            chain_count: 0,
+            morph_path_count: 0,
             _padding: [0; 3],
         },
         atlas,
@@ -87,7 +94,7 @@ fn bands(pieces: &[Curve]) -> (Header, Vec<Curve>, Vec<[u32; 2]>) {
 pub(crate) fn layout(device: &wgpu::Device) -> wgpu::BindGroupLayout {
     device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
         label: Some("Windfoil paths layout"),
-        entries: &std::array::from_fn::<_, 4, _>(|binding| wgpu::BindGroupLayoutEntry {
+        entries: &std::array::from_fn::<_, 5, _>(|binding| wgpu::BindGroupLayoutEntry {
             binding: binding as u32,
             visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
             ty: wgpu::BindingType::Buffer {
@@ -119,10 +126,10 @@ pub(crate) fn upload(
         header.has_layer_color = 1;
         header.layer_color = color;
     }
-    let mut chain = chain(raw);
-    header.chain_count = chain.len() as u32;
+    let (mut morph_curves, mut morph_paths) = morph_paths(raw);
+    header.morph_path_count = morph_paths.len() as u32;
     // 長さ 0 の storage buffer は bind できないため、空のグリフにはダミーの曲線を置く。
-    for curves in [&mut atlas, &mut chain] {
+    for curves in [&mut atlas, &mut morph_curves] {
         if curves.is_empty() {
             curves.push(Curve {
                 start: [0.0; 2],
@@ -131,6 +138,12 @@ pub(crate) fn upload(
             });
         }
     }
+    if morph_paths.is_empty() {
+        morph_paths.push(MorphPath {
+            curve_offset: 0,
+            curve_count: 0,
+        });
+    }
     let limit = device
         .limits()
         .max_storage_buffer_binding_size
@@ -138,7 +151,8 @@ pub(crate) fn upload(
     for bytes in [
         std::mem::size_of_val(atlas.as_slice()),
         std::mem::size_of_val(rows.as_slice()),
-        std::mem::size_of_val(chain.as_slice()),
+        std::mem::size_of_val(morph_curves.as_slice()),
+        std::mem::size_of_val(morph_paths.as_slice()),
     ] {
         if bytes as u64 > limit {
             return Err(FontRasterizerError::PathBufferTooLarge {
@@ -158,9 +172,14 @@ pub(crate) fn upload(
         bytemuck::cast_slice(&rows),
         wgpu::BufferUsages::STORAGE,
     );
-    let chain = create(
-        "Windfoil morph chain",
-        bytemuck::cast_slice(&chain),
+    let morph_curves = create(
+        "Windfoil morph curves",
+        bytemuck::cast_slice(&morph_curves),
+        wgpu::BufferUsages::STORAGE,
+    );
+    let morph_paths = create(
+        "Windfoil morph paths",
+        bytemuck::cast_slice(&morph_paths),
         wgpu::BufferUsages::STORAGE,
     );
     let header = create(
@@ -186,27 +205,25 @@ pub(crate) fn upload(
             },
             wgpu::BindGroupEntry {
                 binding: 3,
-                resource: chain.as_entire_binding(),
+                resource: morph_curves.as_entire_binding(),
+            },
+            wgpu::BindGroupEntry {
+                binding: 4,
+                resource: morph_paths.as_entire_binding(),
             },
         ],
     }))
 }
 
-/// グリフの全輪郭を、始点と終点が順につながった 1 本の閉じた曲線列 (連鎖) にする。
-///
-/// モーフィングでは 2 つのグリフの連鎖を index ごとに補間する。
-/// 曲線数の異なる相手とは、補間時に不足分を対応曲線の重心へ退化させて合わせる。
-/// 退化で隣接曲線間に生じた隙間は、モーフ描画時に直線で閉じて積分する。
-/// 2 つ目以降の輪郭は、最初の輪郭の始点との間を行き帰りする直線 (ブリッジ) でつなぐ。
-/// 行きと帰りは打ち消し合うので、連鎖の被覆率は元のグリフと一致する。
-pub(crate) fn chain(raw: &[Curve]) -> Vec<Curve> {
+/// グリフの曲線列をパスごとの範囲として登録する。
+pub(crate) fn morph_paths(raw: &[Curve]) -> (Vec<Curve>, Vec<MorphPath>) {
     let line = |start: [f32; 2], end: [f32; 2]| Curve {
         start,
         control: std::array::from_fn(|axis| (start[axis] + end[axis]) * 0.5),
         end,
     };
-    let mut chain = Vec::with_capacity(raw.len());
-    let mut anchor = None;
+    let mut curves = Vec::with_capacity(raw.len());
+    let mut paths = Vec::new();
     let mut index = 0;
     while index < raw.len() {
         let contour_start = raw[index].start;
@@ -218,21 +235,18 @@ pub(crate) fn chain(raw: &[Curve]) -> Vec<Curve> {
         {
             last += 1;
         }
-        let anchor = *anchor.get_or_insert(contour_start);
-        let bridged = anchor != contour_start;
-        if bridged {
-            chain.push(line(anchor, contour_start));
-        }
-        chain.extend_from_slice(&raw[index..=last]);
+        let curve_offset = curves.len();
+        curves.extend_from_slice(&raw[index..=last]);
         if raw[last].end != contour_start {
-            chain.push(line(raw[last].end, contour_start));
+            curves.push(line(raw[last].end, contour_start));
         }
-        if bridged {
-            chain.push(line(contour_start, anchor));
-        }
+        paths.push(MorphPath {
+            curve_offset: curve_offset as u32,
+            curve_count: (curves.len() - curve_offset) as u32,
+        });
         index = last + 1;
     }
-    chain
+    (curves, paths)
 }
 
 impl Curve {
@@ -313,6 +327,36 @@ mod tests {
         for index in 0..pieces.len() {
             assert_eq!(pieces[index].end, pieces[(index + 1) % pieces.len()].start);
         }
+    }
+
+    #[test]
+    fn morph_paths_preserve_separate_path_ranges_without_bridges() {
+        let mut builder = VectorVertexBuilder::new();
+        builder.move_to(0.0, 0.0);
+        builder.line_to(4.0, 0.0);
+        builder.line_to(4.0, 4.0);
+        builder.close();
+        builder.move_to(1.0, 1.0);
+        builder.line_to(2.0, 1.0);
+        builder.close();
+
+        let raw = builder.build().curves();
+        let (curves, paths) = morph_paths(&raw);
+
+        assert_eq!(curves, raw);
+        assert_eq!(
+            paths,
+            [
+                MorphPath {
+                    curve_offset: 0,
+                    curve_count: 3,
+                },
+                MorphPath {
+                    curve_offset: 3,
+                    curve_count: 2,
+                },
+            ]
+        );
     }
 
     #[test]
