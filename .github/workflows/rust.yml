@@ -47,6 +47,16 @@ jobs:
         with:
           install_args: ${{ matrix.job.mise_tools }}
 
+      # windows-latest の Git Bash には unzip が無く sver-actions/setup が失敗するため 7z で代替する
+      - name: provide unzip shim
+        if: matrix.job.os == 'windows'
+        shell: bash
+        run: |
+          shim="$RUNNER_TEMP/unzip-shim"
+          mkdir -p "$shim"
+          printf '#!/bin/bash\nif [[ "$1" == "-o" ]]; then shift; fi\nexec 7z x -y "$@"\n' > "$shim/unzip"
+          echo "$shim" >> "$GITHUB_PATH"
+
       - uses: mitoma/sver-actions/setup@v2
         with:
           os: ${{ matrix.job.os }}
@@ -106,6 +116,16 @@ jobs:
         uses: jdx/mise-action@c722c743dbd892aaee8cd40b27c07c71f159aa28 # v5.7.0
         with:
           install_args: ${{ matrix.job.mise_tools }}
+
+      # windows-latest の Git Bash には unzip が無く sver-actions/setup が失敗するため 7z で代替する
+      - name: provide unzip shim
+        if: matrix.job.os == 'windows'
+        shell: bash
+        run: |
+          shim="$RUNNER_TEMP/unzip-shim"
+          mkdir -p "$shim"
+          printf '#!/bin/bash\nif [[ "$1" == "-o" ]]; then shift; fi\nexec 7z x -y "$@"\n' > "$shim/unzip"
+          echo "$shim" >> "$GITHUB_PATH"
 
       - uses: mitoma/sver-actions/setup@v2
         with:
