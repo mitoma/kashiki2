@@ -10,7 +10,7 @@ use crate::motion::MotionFlags;
 
 /// 対応するパス内で、曲線数が少ない側を多い側の index へ対応付ける規則。
 ///
-/// 足りない分は、対応元の曲線の重心に潰れた曲線
+/// 足りない分は、対応元の曲線の終点に潰れた曲線
 /// (始点 = 制御点 = 終点) で埋める。
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum MorphPairing {
@@ -18,7 +18,7 @@ pub enum MorphPairing {
     /// 潰れた曲線がパス全体に散らばるので、変形が一か所に偏りにくい。
     #[default]
     Proportional,
-    /// 少ない側の曲線を先頭から順に使い、足りない分は最後の曲線の制御点重心で埋める。
+    /// 少ない側の曲線を先頭から順に使い、足りない分は最後の曲線の終点で埋める。
     TailPadding,
 }
 
@@ -92,11 +92,6 @@ mod tests {
         if count == 0 {
             return point(fallback);
         }
-        let center = |curve: &Curve| {
-            std::array::from_fn(|axis| {
-                (curve.start[axis] + curve.control[axis] + curve.end[axis]) / 3.0
-            })
-        };
         let longest = count.max(other_count);
         if count == longest {
             return path[j];
@@ -107,14 +102,14 @@ mod tests {
                 if j == 0 || k != (j - 1) * count / longest {
                     path[k]
                 } else {
-                    point(center(&path[k]))
+                    point(path[k].end)
                 }
             }
             MorphPairing::TailPadding => {
                 if j < count {
                     path[j]
                 } else {
-                    point(center(&path[count - 1]))
+                    point(path[count - 1].end)
                 }
             }
         }
@@ -165,22 +160,6 @@ mod tests {
                 "curve {index} ends at {end:?} but next starts at {next:?}"
             );
         }
-    }
-
-    fn close_pairing_gaps(curves: &[Curve]) -> Vec<Curve> {
-        let line = |start: [f32; 2], end: [f32; 2]| Curve {
-            start,
-            control: std::array::from_fn(|axis| (start[axis] + end[axis]) * 0.5),
-            end,
-        };
-        curves
-            .iter()
-            .enumerate()
-            .flat_map(|(index, curve)| {
-                let next = curves[(index + 1) % curves.len()].start;
-                [*curve, line(curve.end, next)]
-            })
-            .collect()
     }
 
     fn polygon(builder: &mut VectorVertexBuilder, points: &[[f32; 2]]) {
@@ -289,35 +268,35 @@ mod tests {
     }
 
     #[test]
-    fn closing_pairing_gaps_preserves_a_closed_path_during_morph() {
+    fn pairing_preserves_a_closed_path_during_morph() {
         let from = triangle();
         let to = glyph_with_two_paths();
         for pairing in [MorphPairing::Proportional, MorphPairing::TailPadding] {
             for t in [0.0, 0.25, 0.5, 0.75, 1.0] {
                 for path in morph_glyph(&from, &to, t, pairing) {
-                    assert_closed_path(&close_pairing_gaps(&path));
+                    assert_closed_path(&path);
                 }
                 for path in morph_glyph(&to, &from, t, pairing) {
-                    assert_closed_path(&close_pairing_gaps(&path));
+                    assert_closed_path(&path);
                 }
             }
         }
     }
 
     #[test]
-    fn degenerate_curves_use_their_corresponding_curve_centroid() {
+    fn degenerate_curves_use_their_corresponding_curve_end() {
         let curve = Curve {
             start: [0.0, 0.0],
             control: [3.0, 6.0],
             end: [9.0, 3.0],
         };
-        let center = [4.0, 3.0];
+        let end = [9.0, 3.0];
 
         for pairing in [MorphPairing::Proportional, MorphPairing::TailPadding] {
-            let degenerate = pair_curve(std::slice::from_ref(&curve), 3, 2, pairing, center);
-            assert_eq!(degenerate.start, center);
-            assert_eq!(degenerate.control, center);
-            assert_eq!(degenerate.end, center);
+            let degenerate = pair_curve(std::slice::from_ref(&curve), 3, 2, pairing, end);
+            assert_eq!(degenerate.start, end);
+            assert_eq!(degenerate.control, end);
+            assert_eq!(degenerate.end, end);
         }
     }
 
@@ -355,7 +334,7 @@ mod tests {
             }
             for t in [0.25, 0.5, 0.75, 1.0] {
                 for path in morph_glyph(&[], &to, t, pairing) {
-                    assert_closed_path(&close_pairing_gaps(&path));
+                    assert_closed_path(&path);
                 }
             }
         }

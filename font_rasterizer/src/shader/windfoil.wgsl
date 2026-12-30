@@ -897,14 +897,6 @@ fn point_curve(point: vec2<f32>) -> Curve {
     return Curve(point, point, point);
 }
 
-fn line_curve(start: vec2<f32>, end: vec2<f32>) -> Curve {
-    return Curve(start, (start + end) * 0.5, end);
-}
-
-fn curve_center(curve: Curve) -> vec2<f32> {
-    return (curve.start + curve.control + curve.end) / 3.0;
-}
-
 fn from_curve(index: u32) -> Curve {
     return Curve(path_curves[index * 3u], path_curves[index * 3u + 1u], path_curves[index * 3u + 2u]);
 }
@@ -913,8 +905,8 @@ fn to_curve(index: u32) -> Curve {
     return Curve(morph_curves[index * 3u], morph_curves[index * 3u + 1u], morph_curves[index * 3u + 2u]);
 }
 
-/// 曲線数 count のパスで index j に対応させる曲線の番号と、重心に潰すかどうか (y が 1)。
-/// longest は対応する 2 パスのうち多い方の曲線数。少ない側の不足分は対応元の曲線の重心に潰す。
+/// 曲線数 count のパスで index j に対応させる曲線の番号と、終点に潰すかどうか (y が 1)。
+/// longest は対応する 2 パスのうち多い方の曲線数。少ない側の不足分は対応元の曲線の終点に潰す。
 fn morph_pair_index(count: u32, longest: u32, j: u32, tail_padding: bool) -> vec2<u32> {
     if count == longest { return vec2<u32>(j, 0u); }
     if tail_padding {
@@ -938,7 +930,7 @@ fn morph_pair_curve(
     if from_path.curve_count != 0u {
         let pair = morph_pair_index(from_path.curve_count, longest, j, tail_padding);
         before = from_curve(from_path.curve_offset + pair.x);
-        if pair.y != 0u { before = point_curve(curve_center(before)); }
+        if pair.y != 0u { before = point_curve(before.end); }
     } else {
         before = point_curve(to_curve(to_path.curve_offset).start);
     }
@@ -946,7 +938,7 @@ fn morph_pair_curve(
     if to_path.curve_count != 0u {
         let pair = morph_pair_index(to_path.curve_count, longest, j, tail_padding);
         after = to_curve(to_path.curve_offset + pair.x);
-        if pair.y != 0u { after = point_curve(curve_center(after)); }
+        if pair.y != 0u { after = point_curve(after.end); }
     } else {
         after = point_curve(from_curve(from_path.curve_offset).start);
     }
@@ -1055,31 +1047,9 @@ fn morph_winding(input: WindfoilOutput, center: vec2<f32>, footprint: vec2<f32>,
             to_path = morph_ranges[path_index];
         }
         let longest = max(from_path.curve_count, to_path.curve_count);
-        var first_start = vec2<f32>(0.0);
-        var previous_end = vec2<f32>(0.0);
         for (var j = 0u; j < longest; j += 1u) {
             let curve = morph_pair_curve(from_path, to_path, j, longest, input.morph_t, tail_padding);
-            if j == 0u {
-                first_start = curve.start;
-            } else {
-                // 退化で隣接する曲線間に生じた隙間もパス内で閉じてから積分する。
-                winding += morph_curve_winding(
-                    line_curve(previous_end, curve.start),
-                    center,
-                    footprint,
-                    antialiasing,
-                );
-            }
             winding += morph_curve_winding(curve, center, footprint, antialiasing);
-            previous_end = curve.end;
-        }
-        if longest != 0u {
-            winding += morph_curve_winding(
-                line_curve(previous_end, first_start),
-                center,
-                footprint,
-                antialiasing,
-            );
         }
     }
     if antialiasing {
