@@ -255,21 +255,21 @@ struct InstancesInput {
     @location(11) start_time: u32,
     @location(12) gain: f32,
     @location(13) duration: u32,
+    // モーフィングの (イージング, 開始時刻, 期間)。イージングは motion と同じビット配置。
+    @location(15) morph: vec3<u32>,
 };
 
-/// 時間と gain から決まる変形量。距離依存の係数を掛ける前の値を返す。
-fn motion_amount(instances: InstancesInput) -> f32 {
-    let motion = instances.motion;
+/// motion のビット配置で指定されたイージングで、開始時刻からの経過時間を 0〜1 の進行度にする。
+fn easing_progress(motion: u32, start_time: u32, duration: u32) -> f32 {
     let ease_in = bit_check(motion, 30u);
     let ease_out = bit_check(motion, 29u);
     let is_loop = bit_check(motion, 28u);
     let to_current = bit_check(motion, 27u);
     let turn_back = bit_check(motion, 26u);
     let easing_type = bit_range(motion, 19u, 16u);
-    let duration = instances.duration;
 
     var v = 0f;
-    var easing_position = u_buffer.u_time - instances.start_time;
+    var easing_position = u_buffer.u_time - start_time;
     let harf_duration = duration / 2u;
     if is_loop {
         easing_position = easing_position % duration;
@@ -294,9 +294,14 @@ fn motion_amount(instances: InstancesInput) -> f32 {
 
     if to_current {
         // to_current が true の場合は動作が収束の方向に向かう
-        return easing_function(1f - v, easing_type, ease_out, ease_in) * instances.gain;
+        return easing_function(1f - v, easing_type, ease_out, ease_in);
     }
-    return easing_function(v, easing_type, ease_in, ease_out) * instances.gain;
+    return easing_function(v, easing_type, ease_in, ease_out);
+}
+
+/// 時間と gain から決まる変形量。距離依存の係数を掛ける前の値を返す。
+fn motion_amount(instances: InstancesInput) -> f32 {
+    return easing_progress(instances.motion, instances.start_time, instances.duration) * instances.gain;
 }
 
 fn motion_matrix(instances: InstancesInput) -> mat4x4<f32> {
@@ -403,11 +408,18 @@ struct WindfoilHeader {
     // 1 ならカラーグリフのレイヤーで、インスタンスの色の代わりに layer_color で塗る。
     has_layer_color: u32,
     layer_color: vec4<f32>,
+    // モーフィング用の連鎖 (path_chain) の曲線数
+    chain_count: u32,
 };
 
 @group(1) @binding(0) var<storage, read> path_points: array<vec2<f32>>;
 @group(1) @binding(1) var<storage, read> path_rows: array<vec2<u32>>;
 @group(1) @binding(2) var<uniform> path_header: WindfoilHeader;
+// 全輪郭を 1 本につないだ閉じた曲線列。モーフィングで index ごとに補間する。
+@group(1) @binding(3) var<storage, read> path_chain: array<vec2<f32>>;
+// モーフィングの変形後のグリフ。モーフ用の entry point からだけ参照する。
+@group(2) @binding(2) var<uniform> morph_header: WindfoilHeader;
+@group(2) @binding(3) var<storage, read> morph_chain: array<vec2<f32>>;
 
 struct WindfoilOutput {
     @builtin(position) position: vec4<f32>,
@@ -426,6 +438,12 @@ struct WindfoilOutput {
     @location(10) @interpolate(flat) inverse_2: vec3<f32>,
     // 変形格子の頂点が持つ変形前の局所座標。三角形内では透視補正つきで補間され、逆写像の初期値になる。
     @location(11) local: vec2<f32>,
+    // グリフの外接矩形。モーフィングでは変形前後の和集合。
+    @location(12) @interpolate(flat) bounds: vec4<f32>,
+    // モーフィングのイージング済み進行度。0 で変形前、1 で変形後のグリフ。
+    @location(13) @interpolate(flat) morph_t: f32,
+    // モーフィングのイージングのビット (曲線の対応付けの規則を含む)
+    @location(14) @interpolate(flat) morph_flags: u32,
 };
 
 /// 1 頂点シェーダー呼び出しで描く四角形の頂点数。これ以降の頂点番号は変形格子のメッシュに使う。
@@ -482,10 +500,9 @@ fn warp_edge_margin(position: vec2<f32>, matrix: mat4x4<f32>, motion: u32, amoun
 }
 
 /// 変形格子のメッシュの頂点 (セルごとに 2 三角形) に対応する変形前の局所座標。
-fn warp_mesh_local(index: u32, matrix: mat4x4<f32>, motion: u32, amount: f32) -> vec2<f32> {
+fn warp_mesh_local(index: u32, matrix: mat4x4<f32>, motion: u32, amount: f32, bounds: vec4<f32>) -> vec2<f32> {
     let cell = index / QUAD_VERTICES;
     let grid = vec2<u32>(cell % WARP_GRID, cell / WARP_GRID) + vec2<u32>(quad_corner(index % QUAD_VERTICES));
-    let bounds = path_header.bounds;
     let size = max(bounds.zw - bounds.xy, vec2<f32>(1e-6));
     let position = mix(bounds.xy, bounds.zw, vec2<f32>(grid) / f32(WARP_GRID));
     let outward = vec2<f32>(select(0.0, -1.0, grid.x == 0u) + select(0.0, 1.0, grid.x == WARP_GRID),
@@ -498,7 +515,31 @@ fn warp_mesh_local(index: u32, matrix: mat4x4<f32>, motion: u32, amount: f32) ->
 
 @vertex
 fn vs_windfoil(@builtin(vertex_index) vertex: u32, instances: InstancesInput, @location(14) opacity: f32) -> WindfoilOutput {
+    return windfoil_vertex(vertex, instances, opacity, path_header.bounds);
+}
+
+/// 変形前 (group 1) と変形後 (group 2) の両方を覆う外接矩形。空のグリフは原点を含めないように除く。
+fn morph_bounds() -> vec4<f32> {
+    let before = path_header.bounds;
+    let after = morph_header.bounds;
+    if path_header.chain_count == 0u { return after; }
+    if morph_header.chain_count == 0u { return before; }
+    return vec4<f32>(min(before.xy, after.xy), max(before.zw, after.zw));
+}
+
+@vertex
+fn vs_windfoil_morph(@builtin(vertex_index) vertex: u32, instances: InstancesInput, @location(14) opacity: f32) -> WindfoilOutput {
+    var output = windfoil_vertex(vertex, instances, opacity, morph_bounds());
+    output.morph_t = easing_progress(instances.morph.x, instances.morph.y, instances.morph.z);
+    output.morph_flags = instances.morph.x;
+    return output;
+}
+
+fn windfoil_vertex(vertex: u32, instances: InstancesInput, opacity: f32, bounds: vec4<f32>) -> WindfoilOutput {
     var output: WindfoilOutput;
+    output.bounds = bounds;
+    output.morph_t = 1.0;
+    output.morph_flags = 0u;
     output.color = vec4<f32>(instances.color.rgb, instances.color.a * opacity);
     let matrix = motion_matrix(instances);
     let motion = instances.motion;
@@ -516,7 +557,7 @@ fn vs_windfoil(@builtin(vertex_index) vertex: u32, instances: InstancesInput, @l
     // 非線形変形は変形格子のメッシュで描き、四角形の頂点は画面外へ潰す。
     if vertex >= QUAD_VERTICES {
         if !warped { return output; }
-        let local = warp_mesh_local(vertex - QUAD_VERTICES, matrix, motion, amount);
+        let local = warp_mesh_local(vertex - QUAD_VERTICES, matrix, motion, amount, bounds);
         output.warped = 1u;
         output.local = local;
         let clip = deformed_clip(local, matrix, motion, amount);
@@ -542,7 +583,6 @@ fn vs_windfoil(@builtin(vertex_index) vertex: u32, instances: InstancesInput, @l
     let determinant = dot(horizontal.xyw, output.inverse_0);
     if abs(determinant) <= 1e-12 { return output; }
 
-    let bounds = path_header.bounds;
     let corners = array<vec2<f32>, 4>(bounds.xy, vec2<f32>(bounds.z, bounds.y), bounds.zw, vec2<f32>(bounds.x, bounds.w));
     var projected = ProjectedBounds(vec2<f32>(1e30), vec2<f32>(-1e30));
     for (var index = 0u; index < 4u; index += 1u) {
@@ -600,13 +640,22 @@ fn newton_step(position: vec2<f32>, target_ndc: vec2<f32>, matrix: mat4x4<f32>, 
     return position + select(step, step * (max_step / length_step), length_step > max_step);
 }
 
-/// ピクセルを変形前の局所座標へ戻して被覆率を求める。
+/// ピクセルに対応するグリフの局所座標と、被覆率を積分する範囲。
+struct LocalSample {
+    // false なら対応する局所座標がなく、塗らない
+    valid: bool,
+    center: vec2<f32>,
+    // アンチエイリアスなしの場合は使わない
+    footprint: vec2<f32>,
+};
+
+/// ピクセルを変形前の局所座標へ戻す。
 /// メッシュで補間した局所座標は折れ線近似の誤差しか含まないので、少ない Newton 法の反復で収束する。
 /// 逆写像が求まらないピクセルは対応が曖昧なため塗らない。
 /// pixel_ndc はピクセル中心の NDC、target_ndc はそれをレンズ越しに見た位置。
-fn warped_winding(input: WindfoilOutput, pixel_ndc: vec2<f32>, target_ndc: vec2<f32>) -> f32 {
+fn warped_local(input: WindfoilOutput, pixel_ndc: vec2<f32>, target_ndc: vec2<f32>) -> LocalSample {
     let matrix = mat4x4<f32>(input.matrix_0, input.matrix_1, input.matrix_2, input.matrix_3);
-    let bounds = path_header.bounds;
+    let bounds = input.bounds;
     let size = max(bounds.zw - bounds.xy, vec2<f32>(1e-6));
     // 1 回の移動をセル 1 つ分に抑え、折り返しで重なった別の層の解へ飛ばないようにする。
     let max_step = max(size.x, size.y) / f32(WARP_GRID);
@@ -618,9 +667,11 @@ fn warped_winding(input: WindfoilOutput, pixel_ndc: vec2<f32>, target_ndc: vec2<
     let jacobian_det = det_2x2(mat2x2<f32>(sample.jacobian_x, sample.jacobian_y));
     let dimensions = vec2<f32>(f32(u_buffer.u_width), f32(u_buffer.u_height));
     let residual = abs(sample.offset) * dimensions * 0.5;
-    if !sample.visible || abs(jacobian_det) < 1e-20 || any(residual > vec2<f32>(WARP_TOLERANCE)) { return 0.0; }
+    if !sample.visible || abs(jacobian_det) < 1e-20 || any(residual > vec2<f32>(WARP_TOLERANCE)) {
+        return LocalSample(false, position, vec2<f32>(0.0));
+    }
     if u_buffer.u_antialiasing == 0u {
-        return winding_sample(position);
+        return LocalSample(true, position, vec2<f32>(0.0));
     }
     // 1 ピクセル分の NDC 移動量を局所座標へ写し、fwidth と同じ形でフットプリントにする。
     let inverse = inverse_2x2(mat2x2<f32>(sample.jacobian_x, sample.jacobian_y), jacobian_det);
@@ -629,7 +680,7 @@ fn warped_winding(input: WindfoilOutput, pixel_ndc: vec2<f32>, target_ndc: vec2<
         let steps = lens_pixel_steps(pixel_ndc, 1.0 / dimensions);
         footprint = abs(inverse * steps.x) + abs(inverse * steps.y);
     }
-    return winding_integral(position, max(footprint, vec2<f32>(1e-9)));
+    return LocalSample(true, position, max(footprint, vec2<f32>(1e-9)));
 }
 
 const WARP_TOLERANCE: f32 = 0.25;
@@ -772,24 +823,25 @@ fn homography_footprint(input: WindfoilOutput, normalized: vec2<f32>, local: vec
     return vec4<f32>(local, max((abs(local_dx) + abs(local_dy)) * 2.0 * half_pixel, vec2<f32>(1e-9)));
 }
 
-fn windfoil_color(input: WindfoilOutput, even_odd: bool) -> vec4<f32> {
+/// ピクセル中心に対応する局所座標を、変形格子 (Newton 法) またはホモグラフィで求める。
+fn local_sample(input: WindfoilOutput) -> LocalSample {
     let dimensions = vec2<f32>(f32(u_buffer.u_width), f32(u_buffer.u_height));
     let pixel_ndc = input.position.xy / dimensions * vec2<f32>(2.0, -2.0) + vec2<f32>(-1.0, 1.0);
     let normalized = lens_source(pixel_ndc);
-    var winding = 0.0;
     if input.warped != 0u {
-        winding = warped_winding(input, pixel_ndc, normalized);
-    } else {
-        let local_homogeneous = homography_local(input, normalized);
-        let denominator = select(1.0, local_homogeneous.z, local_homogeneous.z != 0.0);
-        let local = local_homogeneous.xy / denominator;
-        if u_buffer.u_antialiasing == 0u {
-            winding = winding_sample(local);
-        } else {
-            let footprint = homography_footprint(input, pixel_ndc, local, denominator);
-            winding = winding_integral(footprint.xy, footprint.zw);
-        }
+        return warped_local(input, pixel_ndc, normalized);
     }
+    let local_homogeneous = homography_local(input, normalized);
+    let denominator = select(1.0, local_homogeneous.z, local_homogeneous.z != 0.0);
+    let local = local_homogeneous.xy / denominator;
+    if u_buffer.u_antialiasing == 0u {
+        return LocalSample(true, local, vec2<f32>(0.0));
+    }
+    let footprint = homography_footprint(input, pixel_ndc, local, denominator);
+    return LocalSample(true, footprint.xy, footprint.zw);
+}
+
+fn windfoil_color(input: WindfoilOutput, winding: f32, even_odd: bool) -> vec4<f32> {
     let magnitude = abs(winding);
     let parity = magnitude - 2.0 * floor(magnitude * 0.5);
     let coverage = select(min(magnitude, 1.0), 1.0 - abs(1.0 - parity), even_odd);
@@ -802,12 +854,179 @@ fn windfoil_color(input: WindfoilOutput, even_odd: bool) -> vec4<f32> {
     return vec4<f32>(color.rgb * alpha, alpha);
 }
 
+fn glyph_winding(input: WindfoilOutput) -> f32 {
+    let sample = local_sample(input);
+    if !sample.valid { return 0.0; }
+    if u_buffer.u_antialiasing == 0u {
+        return winding_sample(sample.center);
+    }
+    return winding_integral(sample.center, sample.footprint);
+}
+
 @fragment
 fn fs_windfoil_non_zero(input: WindfoilOutput) -> @location(0) vec4<f32> {
-    return windfoil_color(input, false);
+    return windfoil_color(input, glyph_winding(input), false);
 }
 
 @fragment
 fn fs_windfoil_even_odd(input: WindfoilOutput) -> @location(0) vec4<f32> {
-    return windfoil_color(input, true);
+    return windfoil_color(input, glyph_winding(input), true);
+}
+
+// ---- モーフィング ----
+// 変形前 (group 1) と変形後 (group 2) の連鎖を index の規則で対応付け、制御点を進行度で線形補間する。
+// どちらの連鎖も閉じているので、補間した曲線列も閉じたままになり、通常と同じ被覆率の積分が使える。
+// 補間すると単調性もバンドの並びも保てないため、バンドは使わずに全曲線を見て、その場で単調な片に分ける。
+
+/// MorphPairing::TailPadding を表すビット (MotionFlags の予約ビット 22)。
+const MORPH_TAIL_PADDING_BIT: u32 = 22u;
+
+struct Curve {
+    start: vec2<f32>,
+    control: vec2<f32>,
+    end: vec2<f32>,
+};
+
+fn point_curve(point: vec2<f32>) -> Curve {
+    return Curve(point, point, point);
+}
+
+fn from_curve(index: u32) -> Curve {
+    return Curve(path_chain[index * 3u], path_chain[index * 3u + 1u], path_chain[index * 3u + 2u]);
+}
+
+fn to_curve(index: u32) -> Curve {
+    return Curve(morph_chain[index * 3u], morph_chain[index * 3u + 1u], morph_chain[index * 3u + 2u]);
+}
+
+/// 曲線数 count の連鎖で index j に対応させる曲線の番号と、それを終点に潰すかどうか (y が 1)。
+/// longest は両方の連鎖のうち多い方の曲線数。少ない側の不足分は直前の曲線の終点に潰れた曲線にする。
+fn morph_pair_index(count: u32, longest: u32, j: u32, tail_padding: bool) -> vec2<u32> {
+    if count == longest { return vec2<u32>(j, 0u); }
+    if tail_padding {
+        if j < count { return vec2<u32>(j, 0u); }
+        return vec2<u32>(count - 1u, 1u);
+    }
+    let k = j * count / longest;
+    let first = j == 0u || k != (j - 1u) * count / longest;
+    return vec2<u32>(k, select(1u, 0u, first));
+}
+
+fn morph_pair_curve(j: u32, longest: u32, t: f32, tail_padding: bool) -> Curve {
+    let from_count = path_header.chain_count;
+    let to_count = morph_header.chain_count;
+    // 空のグリフは相手の連鎖の始点に潰れた曲線として扱う
+    var before = point_curve(morph_chain[0]);
+    if from_count != 0u {
+        let pair = morph_pair_index(from_count, longest, j, tail_padding);
+        before = from_curve(pair.x);
+        if pair.y != 0u { before = point_curve(before.end); }
+    }
+    var after = point_curve(path_chain[0]);
+    if to_count != 0u {
+        let pair = morph_pair_index(to_count, longest, j, tail_padding);
+        after = to_curve(pair.x);
+        if pair.y != 0u { after = point_curve(after.end); }
+    }
+    return Curve(mix(before.start, after.start, t), mix(before.control, after.control, t), mix(before.end, after.end, t));
+}
+
+/// 2 次ベジェ曲線のパラメータ区間 [first, last] を切り出す。
+fn sub_curve(curve: Curve, first: f32, last: f32) -> Curve {
+    let quadratic = curve.start - 2.0 * curve.control + curve.end;
+    let linear = 2.0 * (curve.control - curve.start);
+    let start = (quadratic * first + linear) * first + curve.start;
+    let end = (quadratic * last + linear) * last + curve.start;
+    // 区間の始点での接線方向に、区間の長さの半分だけ進めた点が制御点になる
+    let derivative = 2.0 * quadratic * first + linear;
+    return Curve(start, start + derivative * ((last - first) * 0.5), end);
+}
+
+/// 各軸で単調になるように曲線を分ける位置 (最大 2 つ)。使わない位置は 1 になる。
+fn monotone_splits(curve: Curve) -> vec2<f32> {
+    let denominator = curve.start - 2.0 * curve.control + curve.end;
+    let numerator = curve.start - curve.control;
+    var splits = vec2<f32>(1.0);
+    for (var axis = 0u; axis < 2u; axis += 1u) {
+        if denominator[axis] != 0.0 {
+            let parameter = numerator[axis] / denominator[axis];
+            if parameter > 0.0 && parameter < 1.0 { splits[axis] = parameter; }
+        }
+    }
+    return vec2<f32>(min(splits.x, splits.y), max(splits.x, splits.y));
+}
+
+/// 単調な曲線 1 つ分の、フットプリント [-half_size, half_size] 内での巻き数の積分。
+fn monotone_area(start: vec2<f32>, control: vec2<f32>, end: vec2<f32>, half_size: vec2<f32>) -> f32 {
+    if max(start.x, end.x) <= -half_size.x { return 0.0; }
+    if min(start.y, end.y) >= half_size.y || max(start.y, end.y) <= -half_size.y { return 0.0; }
+    if min(start.x, end.x) >= half_size.x {
+        return 2.0 * half_size.x * (clamp(end.y, -half_size.y, half_size.y) - clamp(start.y, -half_size.y, half_size.y));
+    }
+    return piece_integral(start, control, end, -half_size.y, half_size.y, half_size.x);
+}
+
+/// 単調な曲線 1 つ分の、中心から右へ伸ばした半直線との交差による巻き数。
+fn monotone_crossing(start: vec2<f32>, control: vec2<f32>, end: vec2<f32>) -> f32 {
+    if max(start.x, end.x) <= 0.0 { return 0.0; }
+    if min(start.y, end.y) > 0.0 || max(start.y, end.y) <= 0.0 { return 0.0; }
+    let quadratic = start - 2.0 * control + end;
+    let linear = 2.0 * (control - start);
+    let parameter = monotone_root(quadratic.y, linear.y, start.y, end.y, 0.0);
+    if (quadratic.x * parameter + linear.x) * parameter + start.x > 0.0 {
+        return select(-1.0, 1.0, end.y > start.y);
+    }
+    return 0.0;
+}
+
+/// AA ありなら footprint 内の巻き数の平均、なしならピクセル中心での巻き数を返す。
+fn morph_winding(input: WindfoilOutput, center: vec2<f32>, footprint: vec2<f32>, antialiasing: bool) -> f32 {
+    let longest = max(path_header.chain_count, morph_header.chain_count);
+    let tail_padding = bit_check(input.morph_flags, MORPH_TAIL_PADDING_BIT);
+    let half_size = footprint * 0.5;
+    var winding = 0.0;
+    for (var j = 0u; j < longest; j += 1u) {
+        let curve = morph_pair_curve(j, longest, input.morph_t, tail_padding);
+        let start = curve.start - center;
+        let control = curve.control - center;
+        let end = curve.end - center;
+        // 制御点の凸包がフットプリントより左、または上下に外れていれば寄与しない
+        let lowest = min(min(start, control), end);
+        let highest = max(max(start, control), end);
+        if highest.x <= -half_size.x || lowest.y >= half_size.y || highest.y <= -half_size.y { continue; }
+        let splits = monotone_splits(Curve(start, control, end));
+        let parameters = array<f32, 4>(0.0, splits.x, splits.y, 1.0);
+        for (var piece = 0u; piece < 3u; piece += 1u) {
+            if parameters[piece + 1u] <= parameters[piece] { continue; }
+            let part = sub_curve(Curve(start, control, end), parameters[piece], parameters[piece + 1u]);
+            if antialiasing {
+                winding += monotone_area(part.start, part.control, part.end, half_size);
+            } else {
+                winding += monotone_crossing(part.start, part.control, part.end);
+            }
+        }
+    }
+    if antialiasing {
+        return winding / (footprint.x * footprint.y);
+    }
+    return winding;
+}
+
+fn morph_glyph_winding(input: WindfoilOutput) -> f32 {
+    let sample = local_sample(input);
+    if !sample.valid { return 0.0; }
+    if u_buffer.u_antialiasing == 0u {
+        return morph_winding(input, sample.center, vec2<f32>(0.0), false);
+    }
+    return morph_winding(input, sample.center, sample.footprint, true);
+}
+
+@fragment
+fn fs_windfoil_morph_non_zero(input: WindfoilOutput) -> @location(0) vec4<f32> {
+    return windfoil_color(input, morph_glyph_winding(input), false);
+}
+
+@fragment
+fn fs_windfoil_morph_even_odd(input: WindfoilOutput) -> @location(0) vec4<f32> {
+    return windfoil_color(input, morph_glyph_winding(input), true);
 }

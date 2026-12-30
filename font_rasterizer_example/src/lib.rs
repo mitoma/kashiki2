@@ -8,6 +8,7 @@ use font_rasterizer::{
     color_theme::ColorTheme,
     context::WindowSize,
     glyph_instances::GlyphInstances,
+    morph::{MorphPairing, MorphTiming},
     motion::{EasingFuncType, MotionDetail, MotionFlags, MotionTarget, MotionType},
     rasterizer_pipeline::Quarity,
     time::now_millis,
@@ -55,6 +56,42 @@ struct SingleCharCallback {
     camera_controller: CameraController,
     glyphs: Vec<GlyphInstances>,
     motion: MyMotion,
+    morph_index: usize,
+}
+
+/// 右クリックで順に切り替えるモーフィングの (変形前, 変形後, 対応付けの規則)。
+const MORPHS: &[(char, char, MorphPairing)] = &[
+    ('A', 'B', MorphPairing::Proportional),
+    ('A', 'B', MorphPairing::TailPadding),
+    ('1', '2', MorphPairing::Proportional),
+    ('i', 'o', MorphPairing::Proportional),
+    ('i', 'o', MorphPairing::TailPadding),
+    ('あ', 'ア', MorphPairing::Proportional),
+    ('あ', 'ア', MorphPairing::TailPadding),
+    ('永', '炊', MorphPairing::Proportional),
+    ('永', '炊', MorphPairing::TailPadding),
+];
+
+fn morph_glyphs(context: &UiContext, index: usize) -> GlyphInstances {
+    let (from, to, pairing) = MORPHS[index];
+    info!("morph:{from} -> {to} ({pairing:?})");
+    let mut instance = GlyphInstances::new_morph(from, to, context.device());
+    // 往復を繰り返して変形の途中を観察しやすくする
+    let easing = MotionFlags::builder()
+        .motion_type(MotionType::EaseInOut(EasingFuncType::Cubic, true))
+        .motion_detail(MotionDetail::TURN_BACK)
+        .build();
+    instance.push(InstanceAttributes {
+        position: (1.5, 0.0, 0.0).into(),
+        color: context.color_theme().yellow().get_color(),
+        morph: Some(
+            MorphTiming::new(easing, now_millis(), Duration::from_millis(3000))
+                .with_pairing(pairing),
+        ),
+        ..Default::default()
+    });
+    context.register_string([from, to].into_iter().collect());
+    instance
 }
 
 #[derive(Debug)]
@@ -95,6 +132,7 @@ impl SingleCharCallback {
             camera_controller: CameraController::new(10.0),
             glyphs: Vec::new(),
             motion: MyMotion::None,
+            morph_index: 0,
         }
     }
 }
@@ -113,6 +151,7 @@ impl SimpleStateCallback for SingleCharCallback {
         self.glyphs.push(instance);
         let chars = vec!['あ'].into_iter().collect();
         context.register_string(chars);
+        self.glyphs.push(morph_glyphs(context, self.morph_index));
     }
 
     fn update(&mut self, context: &UiContext) {
@@ -121,8 +160,18 @@ impl SimpleStateCallback for SingleCharCallback {
             .for_each(|i| i.update_buffer(context.device(), context.queue()));
     }
 
-    fn input(&mut self, _context: &UiContext, event: &WindowEvent) -> InputResult {
+    fn input(&mut self, context: &UiContext, event: &WindowEvent) -> InputResult {
         match event {
+            WindowEvent::PointerButton {
+                state: ElementState::Pressed,
+                button: ButtonSource::Mouse(MouseButton::Right),
+                ..
+            } => {
+                self.morph_index = (self.morph_index + 1) % MORPHS.len();
+                self.glyphs.retain(|i| i.morph_from.is_none());
+                self.glyphs.push(morph_glyphs(context, self.morph_index));
+                InputResult::InputConsumed
+            }
             WindowEvent::PointerButton {
                 state: ElementState::Pressed,
                 button: ButtonSource::Mouse(MouseButton::Left),

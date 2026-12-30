@@ -130,6 +130,12 @@
 - `decisions/e2e-performance.md` を draft（保留）として追加し、`index.md` に追記
 - 残課題: 対応する場合は release + `WGPU_DEBUG=1` を第一候補として再検討する
 
+## [2026-12-30] refactor | グリフ間モーフィング
+
+- `font_rasterizer` の windfoil.wgsl / windfoil.rs / morph.rs を読み、GPU 上のグリフ間モーフィングを追加
+- `concepts/text-rendering-pipeline.md` にモーフ経路 (連鎖化・index の対応付け・別 pipeline) を追記
+- 残課題: GPU での見た目と性能の確認、ui_support / kashikishi への組み込み
+
 ## ルール
 
 - 見出しは `## [YYYY-MM-DD] kind | title` 形式にする

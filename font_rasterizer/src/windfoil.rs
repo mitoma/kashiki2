@@ -13,6 +13,9 @@ struct Header {
     /// 1 ならインスタンスの色の代わりに `layer_color` で塗る（カラーグリフのレイヤー）。
     has_layer_color: u32,
     layer_color: [f32; 4],
+    /// モーフィング用の連鎖 (`chain`) に含まれる曲線数。
+    chain_count: u32,
+    _padding: [u32; 3],
 }
 
 fn bands(pieces: &[Curve]) -> (Header, Vec<Curve>, Vec<[u32; 2]>) {
@@ -73,6 +76,8 @@ fn bands(pieces: &[Curve]) -> (Header, Vec<Curve>, Vec<[u32; 2]>) {
             inverse_height,
             has_layer_color: 0,
             layer_color: [0.0; 4],
+            chain_count: 0,
+            _padding: [0; 3],
         },
         atlas,
         rows,
@@ -82,7 +87,7 @@ fn bands(pieces: &[Curve]) -> (Header, Vec<Curve>, Vec<[u32; 2]>) {
 pub(crate) fn layout(device: &wgpu::Device) -> wgpu::BindGroupLayout {
     device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
         label: Some("Windfoil paths layout"),
-        entries: &std::array::from_fn::<_, 3, _>(|binding| wgpu::BindGroupLayoutEntry {
+        entries: &std::array::from_fn::<_, 4, _>(|binding| wgpu::BindGroupLayoutEntry {
             binding: binding as u32,
             visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
             ty: wgpu::BindingType::Buffer {
@@ -114,12 +119,17 @@ pub(crate) fn upload(
         header.has_layer_color = 1;
         header.layer_color = color;
     }
-    if atlas.is_empty() {
-        atlas.push(Curve {
-            start: [0.0; 2],
-            control: [0.0; 2],
-            end: [0.0; 2],
-        });
+    let mut chain = chain(raw);
+    header.chain_count = chain.len() as u32;
+    // 長さ 0 の storage buffer は bind できないため、空のグリフにはダミーの曲線を置く。
+    for curves in [&mut atlas, &mut chain] {
+        if curves.is_empty() {
+            curves.push(Curve {
+                start: [0.0; 2],
+                control: [0.0; 2],
+                end: [0.0; 2],
+            });
+        }
     }
     let limit = device
         .limits()
@@ -128,6 +138,7 @@ pub(crate) fn upload(
     for bytes in [
         std::mem::size_of_val(atlas.as_slice()),
         std::mem::size_of_val(rows.as_slice()),
+        std::mem::size_of_val(chain.as_slice()),
     ] {
         if bytes as u64 > limit {
             return Err(FontRasterizerError::PathBufferTooLarge {
@@ -145,6 +156,11 @@ pub(crate) fn upload(
     let rows = create(
         "Windfoil rows",
         bytemuck::cast_slice(&rows),
+        wgpu::BufferUsages::STORAGE,
+    );
+    let chain = create(
+        "Windfoil morph chain",
+        bytemuck::cast_slice(&chain),
         wgpu::BufferUsages::STORAGE,
     );
     let header = create(
@@ -168,8 +184,54 @@ pub(crate) fn upload(
                 binding: 2,
                 resource: header.as_entire_binding(),
             },
+            wgpu::BindGroupEntry {
+                binding: 3,
+                resource: chain.as_entire_binding(),
+            },
         ],
     }))
+}
+
+/// グリフの全輪郭を、始点と終点が順につながった 1 本の閉じた曲線列 (連鎖) にする。
+///
+/// モーフィングでは 2 つのグリフの連鎖を index ごとに補間する。
+/// どちらも連鎖なら補間後も連鎖になり、任意の進行度で輪郭が閉じたままになる。
+/// 2 つ目以降の輪郭は、最初の輪郭の始点との間を行き帰りする直線 (ブリッジ) でつなぐ。
+/// 行きと帰りは打ち消し合うので、連鎖の被覆率は元のグリフと一致する。
+pub(crate) fn chain(raw: &[Curve]) -> Vec<Curve> {
+    let line = |start: [f32; 2], end: [f32; 2]| Curve {
+        start,
+        control: std::array::from_fn(|axis| (start[axis] + end[axis]) * 0.5),
+        end,
+    };
+    let mut chain = Vec::with_capacity(raw.len());
+    let mut anchor = None;
+    let mut index = 0;
+    while index < raw.len() {
+        let contour_start = raw[index].start;
+        let mut last = index;
+        // 始点に戻るか、次の曲線とつながらなくなるまでを 1 つの輪郭とみなす。
+        while raw[last].end != contour_start
+            && last + 1 < raw.len()
+            && raw[last + 1].start == raw[last].end
+        {
+            last += 1;
+        }
+        let anchor = *anchor.get_or_insert(contour_start);
+        let bridged = anchor != contour_start;
+        if bridged {
+            chain.push(line(anchor, contour_start));
+        }
+        chain.extend_from_slice(&raw[index..=last]);
+        if raw[last].end != contour_start {
+            chain.push(line(raw[last].end, contour_start));
+        }
+        if bridged {
+            chain.push(line(contour_start, anchor));
+        }
+        index = last + 1;
+    }
+    chain
 }
 
 impl Curve {

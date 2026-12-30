@@ -6,6 +6,8 @@ use crate::{
 pub struct GlyphInstances {
     pub c: char,
     pub direction: Direction,
+    /// Some ならこの文字から `c` へモーフィングするインスタンス群。
+    pub morph_from: Option<char>,
     instances: VectorInstances<char>,
 }
 
@@ -14,7 +16,22 @@ impl GlyphInstances {
         Self {
             c,
             direction: Direction::Horizontal,
+            morph_from: None,
             instances: VectorInstances::new(c, device),
+        }
+    }
+
+    /// `from` の輪郭から `to` の輪郭へ変形しながら描くインスタンス群を作る。
+    /// 進行は各インスタンスの [`InstanceAttributes::morph`] で指定する。
+    ///
+    /// 両方の文字を `GlyphVertexBuffer::append_chars` で登録しておく必要がある。
+    /// どちらかがカラーグリフ (複数レイヤー) の場合はモーフィングせずに `to` を描く。
+    /// モーフィングはバンドによる高速化が効かず通常より重いため、
+    /// 変形が終わったインスタンスは通常の `GlyphInstances` へ移すこと。
+    pub fn new_morph(from: char, to: char, device: &wgpu::Device) -> Self {
+        Self {
+            morph_from: Some(from),
+            ..Self::new(to, device)
         }
     }
 

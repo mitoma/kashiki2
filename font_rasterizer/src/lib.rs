@@ -15,6 +15,7 @@ pub use glyph_cache::clear_glyph_cache;
 pub mod glyph_instances;
 pub mod glyph_vertex_buffer;
 pub mod gpu_timer;
+pub mod morph;
 pub mod motion;
 mod overlap_bind_group;
 pub mod random;
