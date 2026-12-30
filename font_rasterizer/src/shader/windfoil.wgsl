@@ -875,7 +875,8 @@ fn fs_windfoil_even_odd(input: WindfoilOutput) -> @location(0) vec4<f32> {
 
 // ---- モーフィング ----
 // 変形前 (group 1) と変形後 (group 2) の連鎖を index の規則で対応付け、制御点を進行度で線形補間する。
-// どちらの連鎖も閉じているので、補間した曲線列も閉じたままになり、通常と同じ被覆率の積分が使える。
+// 登録時の各連鎖は閉じている。曲線数が異なる場合の不足分は、対応元の曲線の重心に置いた
+// 退化曲線として補間する。
 // 補間すると単調性もバンドの並びも保てないため、バンドは使わずに全曲線を見て、その場で単調な片に分ける。
 
 /// MorphPairing::TailPadding を表すビット (MotionFlags の予約ビット 22)。
@@ -891,6 +892,10 @@ fn point_curve(point: vec2<f32>) -> Curve {
     return Curve(point, point, point);
 }
 
+fn curve_center(curve: Curve) -> vec2<f32> {
+    return (curve.start + curve.control + curve.end) / 3.0;
+}
+
 fn from_curve(index: u32) -> Curve {
     return Curve(path_chain[index * 3u], path_chain[index * 3u + 1u], path_chain[index * 3u + 2u]);
 }
@@ -899,8 +904,8 @@ fn to_curve(index: u32) -> Curve {
     return Curve(morph_chain[index * 3u], morph_chain[index * 3u + 1u], morph_chain[index * 3u + 2u]);
 }
 
-/// 曲線数 count の連鎖で index j に対応させる曲線の番号と、それを終点に潰すかどうか (y が 1)。
-/// longest は両方の連鎖のうち多い方の曲線数。少ない側の不足分は直前の曲線の終点に潰れた曲線にする。
+/// 曲線数 count の連鎖で index j に対応させる曲線の番号と、重心に潰すかどうか (y が 1)。
+/// longest は両方の連鎖のうち多い方の曲線数。少ない側の不足分は対応元の曲線の重心に潰す。
 fn morph_pair_index(count: u32, longest: u32, j: u32, tail_padding: bool) -> vec2<u32> {
     if count == longest { return vec2<u32>(j, 0u); }
     if tail_padding {
@@ -920,13 +925,13 @@ fn morph_pair_curve(j: u32, longest: u32, t: f32, tail_padding: bool) -> Curve {
     if from_count != 0u {
         let pair = morph_pair_index(from_count, longest, j, tail_padding);
         before = from_curve(pair.x);
-        if pair.y != 0u { before = point_curve(before.end); }
+        if pair.y != 0u { before = point_curve(curve_center(before)); }
     }
     var after = point_curve(path_chain[0]);
     if to_count != 0u {
         let pair = morph_pair_index(to_count, longest, j, tail_padding);
         after = to_curve(pair.x);
-        if pair.y != 0u { after = point_curve(after.end); }
+        if pair.y != 0u { after = point_curve(curve_center(after)); }
     }
     return Curve(mix(before.start, after.start, t), mix(before.control, after.control, t), mix(before.end, after.end, t));
 }

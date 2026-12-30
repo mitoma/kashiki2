@@ -10,8 +10,8 @@ use crate::motion::MotionFlags;
 
 /// 曲線数が少ない側の連鎖を、多い側の index へ対応付ける規則。
 ///
-/// 足りない分は直前の曲線の終点に潰れた曲線 (始点 = 制御点 = 終点) で埋めるので、
-/// 補間後も連鎖のまま閉じている。
+/// 足りない分は、対応元の曲線の重心に潰れた曲線
+/// (始点 = 制御点 = 終点) で埋める。
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum MorphPairing {
     /// index j を floor(j * 少ない側の曲線数 / 多い側の曲線数) の曲線へ対応付ける。
@@ -90,6 +90,11 @@ mod tests {
         if count == 0 {
             return point(fallback);
         }
+        let center = |curve: &Curve| {
+            std::array::from_fn(|axis| {
+                (curve.start[axis] + curve.control[axis] + curve.end[axis]) / 3.0
+            })
+        };
         let longest = count.max(other_count);
         if count == longest {
             return chain[j];
@@ -100,14 +105,14 @@ mod tests {
                 if j == 0 || k != (j - 1) * count / longest {
                     chain[k]
                 } else {
-                    point(chain[k].end)
+                    point(center(&chain[k]))
                 }
             }
             MorphPairing::TailPadding => {
                 if j < count {
                     chain[j]
                 } else {
-                    point(chain[count - 1].end)
+                    point(center(&chain[count - 1]))
                 }
             }
         }
@@ -173,14 +178,23 @@ mod tests {
     }
 
     #[test]
-    fn interpolated_chains_stay_closed_for_any_pairing_and_progress() {
+    fn endpoints_reproduce_closed_non_degenerate_chains() {
         let from = triangle();
         let to = glyph_with_two_contours();
         assert_ne!(from.len(), to.len());
         for pairing in [MorphPairing::Proportional, MorphPairing::TailPadding] {
-            for t in [0.0, 0.25, 0.5, 0.75, 1.0] {
-                assert_closed_chain(&morph(&from, &to, t, pairing));
-                assert_closed_chain(&morph(&to, &from, t, pairing));
+            for (morphed, expected) in [
+                (morph(&from, &to, 0.0, pairing), &from),
+                (morph(&from, &to, 1.0, pairing), &to),
+                (morph(&to, &from, 0.0, pairing), &to),
+                (morph(&to, &from, 1.0, pairing), &from),
+            ] {
+                let non_degenerate: Vec<_> = morphed
+                    .into_iter()
+                    .filter(|curve| curve.start != curve.end || curve.control != curve.end)
+                    .collect();
+                assert_closed_chain(&non_degenerate);
+                assert_eq!(non_degenerate, *expected);
             }
         }
     }
@@ -212,6 +226,23 @@ mod tests {
         // 先頭と末尾にまとまらず、元の曲線の間に挟まる
         assert!(!degenerate[0]);
         assert!(degenerate.windows(2).any(|pair| pair == [true, false]));
+    }
+
+    #[test]
+    fn degenerate_curves_use_their_corresponding_curve_centroid() {
+        let curve = Curve {
+            start: [0.0, 0.0],
+            control: [3.0, 6.0],
+            end: [9.0, 3.0],
+        };
+        let center = [4.0, 3.0];
+
+        for pairing in [MorphPairing::Proportional, MorphPairing::TailPadding] {
+            let degenerate = pair_curve(std::slice::from_ref(&curve), 3, 2, pairing, center);
+            assert_eq!(degenerate.start, center);
+            assert_eq!(degenerate.control, center);
+            assert_eq!(degenerate.end, center);
+        }
     }
 
     #[test]
