@@ -133,7 +133,7 @@
 ## [2026-12-30] refactor | グリフ間モーフィング
 
 - `font_rasterizer` の windfoil.wgsl / windfoil.rs / morph.rs を読み、GPU 上のグリフ間モーフィングを追加
-- `concepts/text-rendering-pipeline.md` にモーフ経路 (連鎖化・index の対応付け・別 pipeline) を追記
+- `concepts/text-rendering-pipeline.md` にモーフ経路 (パス登場順・パス内 index の対応付け・別 pipeline) を追記し、曲線不足分を終点へ退化させて補間中の連続性を維持
 - 残課題: GPU での見た目と性能の確認、ui_support / kashikishi への組み込み
 
 ## ルール
