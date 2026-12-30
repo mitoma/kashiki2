@@ -27,6 +27,7 @@ pub struct RasterizerRenderrer {
     enable_antialiasing: bool,
     pub(crate) overlap_bind_group: OverlapBindGroup,
     path_pipeline: wgpu::RenderPipeline,
+    morph_pipeline: wgpu::RenderPipeline,
     opaque_opacity_buffer: wgpu::Buffer,
     color_texture: ScreenTexture,
     resolve_bind_group: wgpu::BindGroup,
@@ -60,56 +61,47 @@ impl RasterizerRenderrer {
             bind_group_layouts: &[Some(&overlap_bind_group.layout), Some(&paths_layout)],
             immediate_size: 0,
         });
+        // モーフィングは変形前のグリフを group 1、変形後を group 2 に置く。
+        let morph_pipeline_layout =
+            device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                label: Some("Windfoil morph pipeline layout"),
+                bind_group_layouts: &[
+                    Some(&overlap_bind_group.layout),
+                    Some(&paths_layout),
+                    Some(&paths_layout),
+                ],
+                immediate_size: 0,
+            });
         let color_texture = ScreenTexture::new_with_format(
             device,
             (width, height),
             wgpu::TextureFormat::Rgba16Float,
             Some("Windfoil premultiplied color"),
         );
-        let path_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("Windfoil paths"),
-            layout: Some(&pipeline_layout),
-            vertex: wgpu::VertexState {
-                module: &shader,
-                entry_point: Some("vs_windfoil"),
-                buffers: &[
-                    Some(InstanceRaw::desc()),
-                    // stride 0 でバッチ内の全インスタンスに同じ不透明度を使う。
-                    Some(wgpu::VertexBufferLayout {
-                        array_stride: 0,
-                        step_mode: wgpu::VertexStepMode::Instance,
-                        attributes: &[wgpu::VertexAttribute {
-                            offset: 0,
-                            shader_location: 14,
-                            format: wgpu::VertexFormat::Float32,
-                        }],
-                    }),
-                ],
-                compilation_options: Default::default(),
+        let path_pipeline = Self::create_path_pipeline(
+            device,
+            &shader,
+            &pipeline_layout,
+            "Windfoil paths",
+            "vs_windfoil",
+            match outline_fill_rule {
+                OutlineFillRule::EvenOdd => "fs_windfoil_even_odd",
+                OutlineFillRule::NonZero => "fs_windfoil_non_zero",
             },
-            fragment: Some(wgpu::FragmentState {
-                module: &shader,
-                entry_point: Some(match outline_fill_rule {
-                    OutlineFillRule::EvenOdd => "fs_windfoil_even_odd",
-                    OutlineFillRule::NonZero => "fs_windfoil_non_zero",
-                }),
-                targets: &[Some(wgpu::ColorTargetState {
-                    format: color_texture.texture_format,
-                    blend: Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
-                    write_mask: wgpu::ColorWrites::ALL,
-                })],
-                compilation_options: Default::default(),
-            }),
-            primitive: wgpu::PrimitiveState {
-                topology: wgpu::PrimitiveTopology::TriangleList,
-                cull_mode: None,
-                ..Default::default()
+            color_texture.texture_format,
+        );
+        let morph_pipeline = Self::create_path_pipeline(
+            device,
+            &shader,
+            &morph_pipeline_layout,
+            "Windfoil morph paths",
+            "vs_windfoil_morph",
+            match outline_fill_rule {
+                OutlineFillRule::EvenOdd => "fs_windfoil_morph_even_odd",
+                OutlineFillRule::NonZero => "fs_windfoil_morph_non_zero",
             },
-            depth_stencil: None,
-            multisample: Default::default(),
-            multiview_mask: None,
-            cache: None,
-        });
+            color_texture.texture_format,
+        );
 
         let resolve_layout = ScreenBindGroup::new(device);
         let resolve_bind_group = resolve_layout.to_bind_group(device, &color_texture);
@@ -170,12 +162,66 @@ impl RasterizerRenderrer {
             enable_antialiasing,
             overlap_bind_group,
             path_pipeline,
+            morph_pipeline,
             opaque_opacity_buffer,
             color_texture,
             resolve_bind_group,
             resolve_pipeline,
             resolve_vertices: ScreenVertexBuffer::new_buffer(device, queue),
         }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn create_path_pipeline(
+        device: &wgpu::Device,
+        shader: &wgpu::ShaderModule,
+        layout: &wgpu::PipelineLayout,
+        label: &str,
+        vertex_entry_point: &str,
+        fragment_entry_point: &str,
+        format: wgpu::TextureFormat,
+    ) -> wgpu::RenderPipeline {
+        device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some(label),
+            layout: Some(layout),
+            vertex: wgpu::VertexState {
+                module: shader,
+                entry_point: Some(vertex_entry_point),
+                buffers: &[
+                    Some(InstanceRaw::desc()),
+                    // stride 0 でバッチ内の全インスタンスに同じ不透明度を使う。
+                    Some(wgpu::VertexBufferLayout {
+                        array_stride: 0,
+                        step_mode: wgpu::VertexStepMode::Instance,
+                        attributes: &[wgpu::VertexAttribute {
+                            offset: 0,
+                            shader_location: 14,
+                            format: wgpu::VertexFormat::Float32,
+                        }],
+                    }),
+                ],
+                compilation_options: Default::default(),
+            },
+            fragment: Some(wgpu::FragmentState {
+                module: shader,
+                entry_point: Some(fragment_entry_point),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format,
+                    blend: Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+                compilation_options: Default::default(),
+            }),
+            primitive: wgpu::PrimitiveState {
+                topology: wgpu::PrimitiveTopology::TriangleList,
+                cull_mode: None,
+                ..Default::default()
+            },
+            depth_stencil: None,
+            multisample: Default::default(),
+            multiview_mask: None,
+            cache: None,
+        })
     }
 
     pub fn prepare(
@@ -210,30 +256,38 @@ impl RasterizerRenderrer {
             if let Some((vertices, instances)) = buffers.vector_buffers {
                 for instance in instances {
                     if let Some(paths) = vertices.windfoil_draw_info(&instance.key) {
-                        draws.push((
-                            paths,
-                            instance.to_wgpu_buffer(),
-                            instance.len() as u32,
-                            instance.may_warp(),
+                        draws.push(Draw {
+                            paths: DrawPaths::Layers(paths),
+                            source: instance.to_wgpu_buffer(),
+                            count: instance.len() as u32,
+                            may_warp: instance.may_warp(),
                             batch_index,
-                        ));
+                        });
                     }
                 }
             }
 
             if let Some((vertices, instances)) = buffers.glyph_buffers {
                 for instance in instances {
-                    if let Some(paths) =
-                        vertices.windfoil_draw_info(&instance.c, &instance.direction)
-                    {
-                        draws.push((
-                            paths,
-                            instance.to_wgpu_buffer(),
-                            instance.len() as u32,
-                            instance.may_warp(),
-                            batch_index,
-                        ));
-                    }
+                    let Some(paths) = vertices.windfoil_draw_info(&instance.c, &instance.direction)
+                    else {
+                        continue;
+                    };
+                    let morph_from = instance
+                        .morph_from
+                        .and_then(|from| vertices.windfoil_draw_info(&from, &instance.direction));
+                    // モーフィングは単色のグリフ同士だけ。それ以外は変形後のグリフをそのまま描く。
+                    let paths = match (morph_from, paths) {
+                        (Some([from]), [to]) => DrawPaths::Morph { from, to },
+                        _ => DrawPaths::Layers(paths),
+                    };
+                    draws.push(Draw {
+                        paths,
+                        source: instance.to_wgpu_buffer(),
+                        count: instance.len() as u32,
+                        may_warp: instance.may_warp(),
+                        batch_index,
+                    });
                 }
             }
         }
@@ -264,28 +318,50 @@ impl RasterizerRenderrer {
                 occlusion_query_set: None,
                 multiview_mask: None,
             });
-            pass.set_pipeline(&self.path_pipeline);
             pass.set_bind_group(0, &self.overlap_bind_group.bind_group, &[]);
             if opacity_buffer.is_none() {
                 pass.set_vertex_buffer(1, self.opaque_opacity_buffer.slice(..));
             }
             let mut last_batch_index = None;
-            for (layers, source, count, may_warp, batch_index) in &draws {
-                pass.set_vertex_buffer(0, source.slice(..));
+            let mut morphing = None;
+            for draw in &draws {
+                let count = draw.count;
+                pass.set_vertex_buffer(0, draw.source.slice(..));
                 if let Some(buffer) = &opacity_buffer
-                    && last_batch_index != Some(*batch_index)
+                    && last_batch_index != Some(draw.batch_index)
                 {
                     let size = std::mem::size_of::<f32>() as u64;
-                    let offset = *batch_index as u64 * size;
+                    let offset = draw.batch_index as u64 * size;
                     pass.set_vertex_buffer(1, buffer.slice(offset..offset + size));
-                    last_batch_index = Some(*batch_index);
+                    last_batch_index = Some(draw.batch_index);
                 }
-                // カラーグリフはレイヤーを描画順に重ねる。インスタンスは全レイヤーで共通。
-                for paths in *layers {
-                    pass.set_bind_group(1, paths, &[]);
-                    pass.draw(0..QUAD_VERTICES, 0..*count);
-                    if *may_warp {
-                        pass.draw(QUAD_VERTICES..QUAD_VERTICES + WARP_MESH_VERTICES, 0..*count);
+                let is_morph = matches!(draw.paths, DrawPaths::Morph { .. });
+                if morphing != Some(is_morph) {
+                    pass.set_pipeline(if is_morph {
+                        &self.morph_pipeline
+                    } else {
+                        &self.path_pipeline
+                    });
+                    morphing = Some(is_morph);
+                }
+                let draw_paths = |pass: &mut wgpu::RenderPass| {
+                    pass.draw(0..QUAD_VERTICES, 0..count);
+                    if draw.may_warp {
+                        pass.draw(QUAD_VERTICES..QUAD_VERTICES + WARP_MESH_VERTICES, 0..count);
+                    }
+                };
+                match draw.paths {
+                    // カラーグリフはレイヤーを描画順に重ねる。インスタンスは全レイヤーで共通。
+                    DrawPaths::Layers(layers) => {
+                        for paths in layers {
+                            pass.set_bind_group(1, paths, &[]);
+                            draw_paths(&mut pass);
+                        }
+                    }
+                    DrawPaths::Morph { from, to } => {
+                        pass.set_bind_group(1, from, &[]);
+                        pass.set_bind_group(2, to, &[]);
+                        draw_paths(&mut pass);
                     }
                 }
             }
@@ -315,4 +391,22 @@ impl RasterizerRenderrer {
         );
         pass.draw_indexed(self.resolve_vertices.index_range.clone(), 0, 0..1);
     }
+}
+
+enum DrawPaths<'a> {
+    /// 描画順に重ねるレイヤーの bind group
+    Layers(&'a [wgpu::BindGroup]),
+    /// 変形前と変形後のグリフの間をモーフィングする
+    Morph {
+        from: &'a wgpu::BindGroup,
+        to: &'a wgpu::BindGroup,
+    },
+}
+
+struct Draw<'a> {
+    paths: DrawPaths<'a>,
+    source: &'a wgpu::Buffer,
+    count: u32,
+    may_warp: bool,
+    batch_index: usize,
 }

@@ -6,7 +6,9 @@ use std::{
 use glam::{Mat4, Vec3, Vec4};
 use web_time::Duration;
 
-use crate::{color_theme::SolarizedColor, motion::MotionFlags, time::now_millis};
+use crate::{
+    color_theme::SolarizedColor, morph::MorphTiming, motion::MotionFlags, time::now_millis,
+};
 
 #[derive(Clone, Copy, Debug)]
 pub struct InstanceAttributes {
@@ -23,6 +25,8 @@ pub struct InstanceAttributes {
     pub start_time: u32,
     pub gain: f32,
     pub duration: Duration,
+    /// グリフ間のモーフィングの進行。モーフ用のインスタンス (`GlyphInstances::new_morph`) でだけ使う。
+    pub morph: Option<MorphTiming>,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -49,6 +53,7 @@ impl InstanceAttributes {
             start_time,
             gain,
             duration,
+            morph: None,
         }
     }
 }
@@ -66,6 +71,7 @@ impl Default for InstanceAttributes {
             start_time: now_millis(),
             gain: 0.0,
             duration: Duration::ZERO,
+            morph: None,
         }
     }
 }
@@ -99,6 +105,7 @@ impl InstanceAttributes {
             start_time: self.start_time,
             gain: self.gain,
             duration: self.duration.as_millis() as u32,
+            morph: MorphTiming::as_raw(self.morph.as_ref()),
         }
     }
 }
@@ -131,6 +138,7 @@ pub(crate) struct InstanceRaw {
     start_time: u32,
     gain: f32,
     duration: u32,
+    morph: [u32; 3],
 }
 
 impl InstanceRaw {
@@ -195,6 +203,12 @@ impl InstanceRaw {
                     offset: mem::size_of::<[f32; 23]>() as wgpu::BufferAddress,
                     shader_location: 13,
                     format: wgpu::VertexFormat::Uint32,
+                },
+                // morph (easing, start_time, duration)
+                wgpu::VertexAttribute {
+                    offset: mem::size_of::<[f32; 24]>() as wgpu::BufferAddress,
+                    shader_location: 15,
+                    format: wgpu::VertexFormat::Uint32x3,
                 },
             ],
         }
