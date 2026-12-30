@@ -9,6 +9,8 @@ use wgpu::{Device, Queue};
 use font_rasterizer::{
     glyph_instances::GlyphInstances,
     glyph_vertex_buffer::Direction,
+    morph::MorphTiming,
+    time::now_millis,
     vector_instances::{InstanceAttributes, InstanceKey, VectorInstances},
 };
 
@@ -54,7 +56,16 @@ fn retired_instance_key(id: RetireId) -> InstanceKey {
 #[derive(Default)]
 pub(crate) struct TextInstances {
     glyph_instances: BTreeMap<char, GlyphInstances>,
+    morph_instances: BTreeMap<(char, char), GlyphInstances>,
+    preedit_morphs: BTreeMap<TextInstancesKey, PreeditMorph>,
     direction: Direction,
+}
+
+#[derive(Clone, Copy)]
+struct PreeditMorph {
+    from: char,
+    start_time: u32,
+    duration_millis: u32,
 }
 
 impl TextInstances {
@@ -76,6 +87,44 @@ impl TextInstances {
     ) {
         self.get_or_insert_glyph_instances_mut(&key, device)
             .insert(key.to_preedit_instance_key(), instance)
+    }
+
+    pub(crate) fn morph_preedit(
+        &mut self,
+        from: &TextInstancesKey,
+        to: &TextInstancesKey,
+        timing: MorphTiming,
+        device: &Device,
+    ) -> bool {
+        let Some(mut instance) = self.remove_preedit(from) else {
+            return false;
+        };
+        instance.morph = Some(timing);
+
+        if timing.duration.is_zero() {
+            instance.morph = None;
+            self.add_preedit(*to, instance, device);
+            return true;
+        }
+
+        let pair = (from.c, to.c);
+        self.morph_instances
+            .entry(pair)
+            .or_insert_with(|| {
+                let mut instances = GlyphInstances::new_morph(from.c, to.c, device);
+                instances.set_direction(&self.direction);
+                instances
+            })
+            .insert(to.to_preedit_instance_key(), instance);
+        self.preedit_morphs.insert(
+            *to,
+            PreeditMorph {
+                from: from.c,
+                start_time: timing.start_time,
+                duration_millis: timing.duration.as_millis() as u32,
+            },
+        );
+        true
     }
 
     fn get_or_insert_glyph_instances_mut(
@@ -102,11 +151,15 @@ impl TextInstances {
         &mut self,
         key: &TextInstancesKey,
     ) -> Option<&mut InstanceAttributes> {
-        if let Some(instances) = self.glyph_instances.get_mut(&key.c) {
-            instances.get_mut(&key.to_preedit_instance_key())
-        } else {
-            None
+        if let Some(from) = self.preedit_morphs.get(key).map(|morph| morph.from) {
+            return self
+                .morph_instances
+                .get_mut(&(from, key.c))
+                .and_then(|instances| instances.get_mut(&key.to_preedit_instance_key()));
         }
+        self.glyph_instances
+            .get_mut(&key.c)
+            .and_then(|instances| instances.get_mut(&key.to_preedit_instance_key()))
     }
 
     pub(crate) fn remove(&mut self, key: &TextInstancesKey) -> Option<InstanceAttributes> {
@@ -172,6 +225,21 @@ impl TextInstances {
     }
 
     pub(crate) fn remove_preedit(&mut self, key: &TextInstancesKey) -> Option<InstanceAttributes> {
+        if let Some(morph) = self.preedit_morphs.remove(key) {
+            let pair = (morph.from, key.c);
+            let removed = self
+                .morph_instances
+                .get_mut(&pair)
+                .and_then(|instances| instances.remove(&key.to_preedit_instance_key()));
+            if self
+                .morph_instances
+                .get(&pair)
+                .is_some_and(GlyphInstances::is_empty)
+            {
+                self.morph_instances.remove(&pair);
+            }
+            return removed;
+        }
         if let Some(instances) = self.glyph_instances.get_mut(&key.c) {
             instances.remove(&key.to_preedit_instance_key())
         } else {
@@ -187,12 +255,8 @@ impl TextInstances {
         }
     }
 
-    pub(crate) fn retire_preedit(&mut self, key: &TextInstancesKey, id: RetireId) {
-        if let Some(instances) = self.glyph_instances.get_mut(&key.c)
-            && let Some(instance) = instances.remove(&key.to_preedit_instance_key())
-        {
-            instances.insert(retired_instance_key(id), instance);
-        }
+    pub(crate) fn retire_preedit(&mut self, key: &TextInstancesKey) {
+        self.remove_preedit(key);
     }
 
     pub(crate) fn get_mut_retired(
@@ -212,7 +276,40 @@ impl TextInstances {
     }
 
     pub(crate) fn update(&mut self, device: &Device, queue: &Queue) {
+        let now = now_millis();
+        let finished: Vec<_> = self
+            .preedit_morphs
+            .iter()
+            .filter_map(|(key, morph)| {
+                (now.wrapping_sub(morph.start_time) >= morph.duration_millis)
+                    .then_some((*key, *morph))
+            })
+            .collect();
+        for (key, morph) in finished {
+            self.preedit_morphs.remove(&key);
+            let pair = (morph.from, key.c);
+            let removed = self
+                .morph_instances
+                .get_mut(&pair)
+                .and_then(|instances| instances.remove(&key.to_preedit_instance_key()));
+            if self
+                .morph_instances
+                .get(&pair)
+                .is_some_and(GlyphInstances::is_empty)
+            {
+                self.morph_instances.remove(&pair);
+            }
+            let Some(mut instance) = removed else {
+                continue;
+            };
+            instance.morph = None;
+            self.get_or_insert_glyph_instances_mut(&key, device)
+                .insert(key.to_preedit_instance_key(), instance);
+        }
         for instances in self.glyph_instances.values_mut() {
+            instances.update_buffer(device, queue)
+        }
+        for instances in self.morph_instances.values_mut() {
             instances.update_buffer(device, queue)
         }
     }
@@ -222,10 +319,16 @@ impl TextInstances {
         for instances in self.glyph_instances.values_mut() {
             instances.set_direction(direction);
         }
+        for instances in self.morph_instances.values_mut() {
+            instances.set_direction(direction);
+        }
     }
 
     pub(crate) fn to_instances(&self) -> Vec<&GlyphInstances> {
-        self.glyph_instances.values().collect()
+        self.glyph_instances
+            .values()
+            .chain(self.morph_instances.values())
+            .collect()
     }
 }
 

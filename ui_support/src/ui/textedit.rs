@@ -1,4 +1,7 @@
-use std::sync::{Arc, mpsc::Receiver};
+use std::{
+    collections::BTreeSet,
+    sync::{Arc, mpsc::Receiver},
+};
 
 use glam::{Quat, Vec3};
 use phisical_layouter::{
@@ -73,6 +76,40 @@ impl PreeditState {
         } else {
             format!("[{}]", self.value)
         }
+    }
+
+    fn ui_bracket_char_indexes(&self) -> [usize; 2] {
+        if let Some((start_bytes, end_bytes)) = self.selection
+            && start_bytes != end_bytes
+        {
+            let (start, middle, _) =
+                split_preedit_string(self.value.clone(), start_bytes, end_bytes);
+            let open = start.chars().count();
+            [open, open + middle.chars().count() + 1]
+        } else {
+            [0, self.value.chars().count() + 1]
+        }
+    }
+}
+
+#[cfg(test)]
+mod preedit_state_tests {
+    use super::*;
+
+    #[test]
+    fn identifies_only_generated_brackets_as_ui_characters() {
+        let state = PreeditState {
+            value: "かな[漢字]".to_owned(),
+            selection: None,
+        };
+        assert_eq!(state.ui_bracket_char_indexes(), [0, 7]);
+
+        let selected = PreeditState {
+            value: "かな漢字".to_owned(),
+            selection: Some((3, 6)),
+        };
+        assert_eq!(selected.preedit_string(), "か[な]漢字");
+        assert_eq!(selected.ui_bracket_char_indexes(), [1, 3]);
     }
 }
 
@@ -315,13 +352,15 @@ impl Model for TextEdit {
 
         if self.needs_layout_update(context.calculator_updated()) {
             let layout = self.calc_phisical_layout(context.char_width_calcurator().clone());
-            let (preedit_chars, has_selection) = self.collect_preedit_chars(&layout);
+            let (preedit_chars, preedit_ui_chars, has_selection) =
+                self.collect_preedit_chars(&layout);
             let preedit_initial_position = self
                 .caret_states
                 .main_caret_position()
                 .unwrap_or([0.0, 0.0, 0.0]);
             self.char_states.sync_preedit_chars(
                 &preedit_chars,
+                &preedit_ui_chars,
                 has_selection,
                 preedit_initial_position,
                 &self.config,
@@ -1163,30 +1202,42 @@ impl TextEdit {
         (self.config.max_col as f32 / self.config.col_interval).abs() as usize
     }
 
-    fn collect_preedit_chars(&self, layout: &PhysicalLayout) -> (Vec<BufferChar>, bool) {
+    fn collect_preedit_chars(
+        &self,
+        layout: &PhysicalLayout,
+    ) -> (Vec<BufferChar>, BTreeSet<BufferChar>, bool) {
         let Some(preedit) = self.preedit.as_ref() else {
-            return (vec![], false);
+            return (vec![], BTreeSet::new(), false);
         };
 
         let preedit_string = preedit.preedit_string();
         if preedit_string.is_empty() {
-            return (vec![], false);
+            return (vec![], BTreeSet::new(), false);
         }
 
         let has_selection = matches!(preedit.selection, Some((start, end)) if start != end);
+        let ui_indexes: BTreeSet<_> = preedit.ui_bracket_char_indexes().into_iter().collect();
+        let mut ui_chars = BTreeSet::new();
         let chars = layout
             .preedit_chars
             .iter()
             .zip(preedit_string.chars())
-            .map(|((_, pos), c)| BufferChar {
-                position: CellPosition {
-                    row: pos.row,
-                    col: pos.col,
-                },
-                c,
+            .enumerate()
+            .map(|(index, ((_, pos), c))| {
+                let buffer_char = BufferChar {
+                    position: CellPosition {
+                        row: pos.row,
+                        col: pos.col,
+                    },
+                    c,
+                };
+                if ui_indexes.contains(&index) {
+                    ui_chars.insert(buffer_char);
+                }
+                buffer_char
             })
             .collect();
-        (chars, has_selection)
+        (chars, ui_chars, has_selection)
     }
 
     pub(crate) fn set_world_scale(&mut self, world_scale: [f32; 2]) {

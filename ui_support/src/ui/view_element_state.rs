@@ -12,7 +12,8 @@ use wgpu::Device;
 use font_rasterizer::{
     color_theme::{ColorTheme, ThemedColor},
     glyph_vertex_buffer::Direction,
-    motion::MotionFlags,
+    morph::MorphTiming,
+    motion::{EasingFuncType, MotionFlags, MotionType},
     time::now_millis,
     vector_instances::{InstanceAttributes, InstanceKey, VectorInstances},
 };
@@ -168,8 +169,41 @@ pub(crate) struct CharStates {
     // false の間は update_instances で chars の走査を省略する。
     chars_need_scan: bool,
     preedit_chars: BTreeMap<BufferChar, ViewElementState>,
+    preedit_ui_chars: BTreeSet<BufferChar>,
     removed_chars: Retiring<(BufferChar, ViewElementState)>,
     pub(crate) instances: TextInstances,
+}
+
+fn preedit_morph_pairs(
+    previous: &BTreeSet<BufferChar>,
+    previous_ui_chars: &BTreeSet<BufferChar>,
+    next: &[BufferChar],
+    next_ui_chars: &BTreeSet<BufferChar>,
+) -> Vec<(BufferChar, BufferChar)> {
+    let next_set: BTreeSet<_> = next.iter().copied().collect();
+    let mut available = previous
+        .difference(&next_set)
+        .copied()
+        .collect::<BTreeSet<_>>();
+    let mut pairs = Vec::new();
+
+    for to in next {
+        if next_ui_chars.contains(to) || previous.contains(to) {
+            continue;
+        }
+        let Some(from) = available
+            .iter()
+            .find(|from| {
+                !previous_ui_chars.contains(from) && from.position == to.position && from.c != to.c
+            })
+            .copied()
+        else {
+            continue;
+        };
+        available.remove(&from);
+        pairs.push((from, *to));
+    }
+    pairs
 }
 
 impl CharStates {
@@ -203,6 +237,7 @@ impl CharStates {
     pub(crate) fn sync_preedit_chars(
         &mut self,
         next_chars: &[BufferChar],
+        next_ui_chars: &BTreeSet<BufferChar>,
         has_selection: bool,
         initial_position: [f32; 3],
         text_context: &TextContext,
@@ -210,20 +245,51 @@ impl CharStates {
     ) {
         let prev_set: BTreeSet<BufferChar> = self.preedit_chars.keys().copied().collect();
         let next_set: BTreeSet<BufferChar> = next_chars.iter().copied().collect();
+        let easing = MotionFlags::builder()
+            .motion_type(MotionType::EaseInOut(EasingFuncType::Sin, false))
+            .build();
+        let start_time = now_millis();
+
+        for (from, to) in
+            preedit_morph_pairs(&prev_set, &self.preedit_ui_chars, next_chars, next_ui_chars)
+        {
+            let timing = MorphTiming::new(
+                easing,
+                start_time,
+                text_context.char_easings.move_char.duration,
+            );
+            let Some(state) = self.preedit_chars.remove(&from) else {
+                continue;
+            };
+            if !self
+                .instances
+                .morph_preedit(&from.into(), &to.into(), timing, device)
+            {
+                self.preedit_chars.insert(from, state);
+                continue;
+            }
+            self.preedit_chars.insert(to, state);
+        }
 
         // 確定された preedit は sync_editor_events で文字に昇格済みなので、ここに残るのは取り消された文字
-        for c in prev_set.difference(&next_set) {
-            let Some(state) = self.preedit_chars.remove(c) else {
+        let removed: Vec<_> = self
+            .preedit_chars
+            .keys()
+            .filter(|c| !next_set.contains(c))
+            .copied()
+            .collect();
+        for c in removed {
+            let Some(state) = self.preedit_chars.remove(&c) else {
                 continue;
             };
             // IME 文字の削除モーションは即時削除とする
             let deadline = now_millis();
-            let id = self.removed_chars.retire((*c, state), deadline);
-            self.instances.retire_preedit(&(*c).into(), id);
+            self.removed_chars.retire((c, state), deadline);
+            self.instances.retire_preedit(&c.into());
         }
 
         for c in next_chars.iter().copied() {
-            let base_color = if has_selection && (c.c == '[' || c.c == ']') {
+            let base_color = if has_selection && next_ui_chars.contains(&c) {
                 ThemedColor::TextComment
             } else {
                 ThemedColor::Text
@@ -238,8 +304,14 @@ impl CharStates {
                     text_context,
                     device,
                 );
+                if next_ui_chars.contains(&c)
+                    && let Some(instance) = self.instances.get_mut_preedit(&c.into())
+                {
+                    instance.motion = MotionFlags::ZERO_MOTION;
+                    instance.duration = Duration::ZERO;
+                    instance.gain = 0.0;
+                }
             }
-
             self.update_preedit_state(
                 &c,
                 &ViewElementStateUpdateRequest {
@@ -249,6 +321,7 @@ impl CharStates {
                 text_context,
             );
         }
+        self.preedit_ui_chars = next_ui_chars.clone();
     }
 
     pub(crate) fn add_char(
@@ -270,12 +343,14 @@ impl CharStates {
 
     pub(crate) fn promote_preedit_to_char(&mut self, to: BufferChar, device: &Device) -> bool {
         // まずは完全一致（同一セル・同一文字）を優先する。
-        let from = if self.preedit_chars.contains_key(&to) {
+        let from = if self.preedit_chars.contains_key(&to) && !self.preedit_ui_chars.contains(&to) {
             Some(to)
         } else {
             self.preedit_chars
                 .keys()
-                .filter(|candidate| candidate.c == to.c)
+                .filter(|candidate| {
+                    candidate.c == to.c && !self.preedit_ui_chars.contains(candidate)
+                })
                 .min_by_key(|candidate| {
                     let row_distance = candidate.position.row.abs_diff(to.position.row);
                     let col_distance = candidate.position.col.abs_diff(to.position.col);
@@ -291,12 +366,14 @@ impl CharStates {
         let Some(mut state) = self.preedit_chars.remove(&from) else {
             return false;
         };
+        self.preedit_ui_chars.remove(&from);
         state.base_color = ThemedColor::Text;
         state.in_selection = false;
         self.chars.insert(to, Box::new(state));
         self.chars_need_scan = true;
 
-        if let Some(instance) = self.instances.remove_preedit(&from.into()) {
+        if let Some(mut instance) = self.instances.remove_preedit(&from.into()) {
+            instance.morph = None;
             self.instances.add(to.into(), instance, device);
         }
 
@@ -1272,6 +1349,88 @@ fn update_easings(view_char_state: &mut ViewElementState, char_easings: &CharEas
         char_easings.motion_gain_easing.duration,
         char_easings.motion_gain_easing.easing_func,
     );
+}
+
+#[cfg(test)]
+mod preedit_morph_tests {
+    use super::*;
+
+    fn buffer_char(c: char, row: usize, col: usize) -> BufferChar {
+        BufferChar {
+            c,
+            position: CellPosition { row, col },
+        }
+    }
+
+    #[test]
+    fn pairs_changed_characters_only_at_the_same_position() {
+        let previous = [
+            buffer_char('か', 0, 0),
+            buffer_char('な', 0, 2),
+            buffer_char('し', 0, 4),
+        ]
+        .into_iter()
+        .collect();
+        let next = [
+            buffer_char('香', 0, 0),
+            buffer_char('な', 0, 2),
+            buffer_char('詩', 0, 6),
+        ];
+
+        assert_eq!(
+            preedit_morph_pairs(&previous, &BTreeSet::new(), &next, &BTreeSet::new()),
+            vec![(buffer_char('か', 0, 0), buffer_char('香', 0, 0))]
+        );
+    }
+
+    #[test]
+    fn does_not_reuse_one_previous_character_for_multiple_targets() {
+        let previous = [buffer_char('か', 0, 0)].into_iter().collect();
+        let next = [buffer_char('香', 0, 0), buffer_char('火', 0, 0)];
+
+        assert_eq!(
+            preedit_morph_pairs(&previous, &BTreeSet::new(), &next, &BTreeSet::new()),
+            vec![(buffer_char('か', 0, 0), buffer_char('香', 0, 0))]
+        );
+    }
+
+    #[test]
+    fn excludes_generated_preedit_brackets_from_morphing() {
+        let previous_open = buffer_char('[', 0, 0);
+        let previous_close = buffer_char(']', 0, 3);
+        let next_open = buffer_char('[', 0, 0);
+        let next_close = buffer_char(']', 0, 2);
+        let previous = [
+            previous_open,
+            buffer_char('か', 0, 1),
+            buffer_char('ん', 0, 2),
+            previous_close,
+        ]
+        .into_iter()
+        .collect();
+        let previous_ui_chars = [previous_open, previous_close].into_iter().collect();
+        let next = [next_open, buffer_char('火', 0, 1), next_close];
+        let next_ui_chars = [next_open, next_close].into_iter().collect();
+
+        assert_eq!(
+            preedit_morph_pairs(&previous, &previous_ui_chars, &next, &next_ui_chars,),
+            vec![(buffer_char('か', 0, 1), buffer_char('火', 0, 1))]
+        );
+    }
+
+    #[test]
+    fn treats_literal_brackets_as_text_for_morphing() {
+        let ui_open = buffer_char('[', 0, 0);
+        let previous_ui_chars = [ui_open].into_iter().collect();
+        let previous = [ui_open, buffer_char('[', 0, 1)].into_iter().collect();
+        let next = [ui_open, buffer_char('火', 0, 1)];
+        let next_ui_chars = [ui_open].into_iter().collect();
+
+        assert_eq!(
+            preedit_morph_pairs(&previous, &previous_ui_chars, &next, &next_ui_chars,),
+            vec![(buffer_char('[', 0, 1), buffer_char('火', 0, 1))]
+        );
+    }
 }
 
 #[cfg(test)]
