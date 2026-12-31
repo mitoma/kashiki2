@@ -73,6 +73,9 @@ Measure-Command { mise exec -- pwsh -NoProfile -c 'rustup run $env:RUSTUP_TOOLCH
 
 このプロジェクトはRustのワークスペース構成を採用し、機能ごとに独立したクレートで構成されています。以下に主要なクレートとその役割を示します。
 
+三次元空間で UI 要素を設計・配置するときの原則、コンポーネントの選び方、実装チェックリストは
+「[空間 UI ガイドライン（ドラフト）](spatial-ui-guidelines.md)」を参照してください。
+
 ### デスクトップでの GPU デバイス喪失
 
 `wgpu device lost` を受け取ったら、イベントループは古いデバイスでの描画や入力処理を止め、
