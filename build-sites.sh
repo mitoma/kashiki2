@@ -31,9 +31,6 @@ build_wasm_project "apng_gen" "${GIT_ROOT_DIR}/sample_codes/apng_gen"
 # pig_action_game をビルド
 build_wasm_project "pig_action_game" "${GIT_ROOT_DIR}/sample_codes/pig_action_game"
 
-# svg_morphing_demo をビルド
-build_wasm_project "svg_morphing_demo" "${GIT_ROOT_DIR}/sample_codes/svg_morphing_demo"
-
 cd "${GIT_ROOT_DIR}/site"
 mdbook clean
 mdbook build

@@ -16,7 +16,6 @@ rust = { version = "1.100.1", components = ["rustfmt", "clippy"], targets = ["wa
 [tasks.apng-build-sites]
 description = "apng 用のプロジェクトをビルドする"
 run = "cargo build --target wasm32-unknown-unknown --release -p apng_gen"
-env = { CC_wasm32_unknown_unknown = "clang", AR_wasm32_unknown_unknown = "llvm-ar" }
 
 [tasks.apng-bindgen-sites]
 description = "Run wasm-bindgen for apng"
@@ -26,7 +25,6 @@ depends = ["apng-build-sites"]
 [tasks.build-sites]
 description = "Showcase 用のプロジェクトをビルドする"
 run = "cargo build --target wasm32-unknown-unknown --release -p showcase"
-env = { CC_wasm32_unknown_unknown = "clang", AR_wasm32_unknown_unknown = "llvm-ar" }
 
 [tasks.bindgen-sites]
 description = "Run wasm-bindgen"
@@ -41,22 +39,11 @@ depends = ["bindgen-sites"]
 [tasks.pig-action-game-build-sites]
 description = "Build pig_action_game for sites"
 run = "cargo build --target wasm32-unknown-unknown --release -p pig_action_game"
-env = { CC_wasm32_unknown_unknown = "clang", AR_wasm32_unknown_unknown = "llvm-ar" }
 
 [tasks.pig-action-game-bindgen-sites]
 description = "Run wasm-bindgen for pig_action_game"
 run = "wasm-bindgen target/wasm32-unknown-unknown/release/pig_action_game.wasm --target web --out-dir site/src/wasm/pig_action_game"
 depends = ["pig-action-game-build-sites"]
-
-[tasks.svg-morphing-demo-build-sites]
-description = "Build SVG morphing character demo for sites"
-run = "cargo build --lib --target wasm32-unknown-unknown --release -p svg_morphing_demo"
-env = { CC_wasm32_unknown_unknown = "clang", AR_wasm32_unknown_unknown = "llvm-ar" }
-
-[tasks.svg-morphing-demo-bindgen-sites]
-description = "Run wasm-bindgen for svg_morphing_demo"
-run = "wasm-bindgen target/wasm32-unknown-unknown/release/svg_morphing_demo.wasm --target web --out-dir site/src/wasm/svg_morphing_demo"
-depends = ["svg-morphing-demo-build-sites"]
 
 [tasks.dev-sites]
 description = "Run the development server"
@@ -65,7 +52,6 @@ depends = [
   "bindgen-sites",
   "apng-bindgen-sites",
   "pig-action-game-bindgen-sites",
-  "svg-morphing-demo-bindgen-sites",
 ]
 
 [tasks.dev-sites-opt]
