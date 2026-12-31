@@ -25,7 +25,8 @@ impl GlyphInstances {
     /// 進行は各インスタンスの [`InstanceAttributes::morph`] で指定する。
     ///
     /// 両方の文字を `GlyphVertexBuffer::append_chars` で登録しておく必要がある。
-    /// どちらかがカラーグリフ (複数レイヤー) の場合はモーフィングせずに `to` を描く。
+    /// カラーグリフは描画順のレイヤーごとに輪郭と色をモーフィングする。
+    /// レイヤー数が異なる場合、余ったレイヤーは空の輪郭から出現または空の輪郭へ消滅する。
     /// モーフィングはバンドによる高速化が効かず通常より重いため、
     /// 変形が終わったインスタンスは通常の `GlyphInstances` へ移すこと。
     pub fn new_morph(from: char, to: char, device: &wgpu::Device) -> Self {

@@ -860,6 +860,28 @@ fn windfoil_color(input: WindfoilOutput, winding: f32, even_odd: bool) -> vec4<f
     return vec4<f32>(color.rgb * alpha, alpha);
 }
 
+fn morph_windfoil_color(input: WindfoilOutput, winding: f32, even_odd: bool) -> vec4<f32> {
+    let magnitude = abs(winding);
+    let parity = magnitude - 2.0 * floor(magnitude * 0.5);
+    let coverage = select(min(magnitude, 1.0), 1.0 - abs(1.0 - parity), even_odd);
+    var before_color = input.color;
+    if path_header.has_layer_color != 0u {
+        before_color = vec4<f32>(path_header.layer_color.rgb, path_header.layer_color.a * input.color.a);
+    }
+    var after_color = input.color;
+    if morph_header.has_layer_color != 0u {
+        after_color = vec4<f32>(morph_header.layer_color.rgb, morph_header.layer_color.a * input.color.a);
+    }
+    // 片側にしか存在しないレイヤーは、実在する側と同じ色で空の輪郭から出入りする。
+    if path_header.morph_path_count == 0u { before_color = after_color; }
+    if morph_header.morph_path_count == 0u { after_color = before_color; }
+    var color = mix(before_color, after_color, input.morph_t);
+    if input.morph_t == 0.0 { color = before_color; }
+    if input.morph_t == 1.0 { color = after_color; }
+    let alpha = coverage * color.a;
+    return vec4<f32>(color.rgb * alpha, alpha);
+}
+
 fn glyph_winding(input: WindfoilOutput) -> f32 {
     let sample = local_sample(input);
     if !sample.valid { return 0.0; }
@@ -942,6 +964,8 @@ fn morph_pair_curve(
     } else {
         after = point_curve(from_curve(from_path.curve_offset).start);
     }
+    if t == 0.0 { return before; }
+    if t == 1.0 { return after; }
     return Curve(mix(before.start, after.start, t), mix(before.control, after.control, t), mix(before.end, after.end, t));
 }
 
@@ -1059,6 +1083,10 @@ fn morph_winding(input: WindfoilOutput, center: vec2<f32>, footprint: vec2<f32>,
 }
 
 fn morph_glyph_winding(input: WindfoilOutput) -> f32 {
+    // 片側だけにあるレイヤーを空の輪郭へ完全に縮退させた終点では、
+    // 浮動小数点誤差によるわずかな winding を残さない。
+    if input.morph_t == 0.0 && path_header.morph_path_count == 0u { return 0.0; }
+    if input.morph_t == 1.0 && morph_header.morph_path_count == 0u { return 0.0; }
     let sample = local_sample(input);
     if !sample.valid { return 0.0; }
     if u_buffer.u_antialiasing == 0u {
@@ -1069,10 +1097,10 @@ fn morph_glyph_winding(input: WindfoilOutput) -> f32 {
 
 @fragment
 fn fs_windfoil_morph_non_zero(input: WindfoilOutput) -> @location(0) vec4<f32> {
-    return windfoil_color(input, morph_glyph_winding(input), false);
+    return morph_windfoil_color(input, morph_glyph_winding(input), false);
 }
 
 @fragment
 fn fs_windfoil_morph_even_odd(input: WindfoilOutput) -> @location(0) vec4<f32> {
-    return windfoil_color(input, morph_glyph_winding(input), true);
+    return morph_windfoil_color(input, morph_glyph_winding(input), true);
 }
