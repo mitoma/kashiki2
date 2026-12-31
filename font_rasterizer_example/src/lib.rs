@@ -26,10 +26,12 @@ use winit::event::{ButtonSource, ElementState, MouseButton, WindowEvent};
 
 const FONT_DATA: &[u8] = include_bytes!("../../fonts/BIZUDMincho-Regular.ttf");
 const EMOJI_FONT_DATA: &[u8] = include_bytes!("../../fonts/NotoEmoji-Regular.ttf");
+const COLOR_EMOJI_FONT_DATA: &[u8] = include_bytes!("../../fonts/NotoColorEmoji-COLRv1.ttf");
 
 fn font_repository() -> FontRepository {
     let mut font_repository = FontRepository::default();
     font_repository.add_fallback_font_from_binary(FONT_DATA.to_vec(), None);
+    font_repository.add_fallback_font_from_binary(COLOR_EMOJI_FONT_DATA.to_vec(), None);
     font_repository.add_fallback_font_from_binary(EMOJI_FONT_DATA.to_vec(), None);
     font_repository
 }
@@ -73,6 +75,7 @@ const MORPHS: &[(char, char, MorphPairing)] = &[
     ('i', 'o', MorphPairing::TailPadding),
     ('あ', 'ア', MorphPairing::TailPadding),
     ('永', '炊', MorphPairing::TailPadding),
+    ('🐖', '🔥', MorphPairing::Proportional),
 ];
 
 fn morph_glyphs(context: &UiContext, index: usize) -> GlyphInstances {
@@ -269,7 +272,8 @@ mod tests {
                 self.inner
                     .glyphs
                     .retain(|glyphs| glyphs.morph_from.is_none());
-                let mut target = GlyphInstances::new('B', context.device());
+                let (_, target_char, _) = MORPHS[self.inner.morph_index];
+                let mut target = GlyphInstances::new(target_char, context.device());
                 target.push(InstanceAttributes {
                     position: (0.25, 0.0, 0.0).into(),
                     instance_scale: [0.45, 0.45],
@@ -298,17 +302,17 @@ mod tests {
         }
     }
 
-    #[test]
-    #[ignore = "requires a WebGPU adapter"]
-    fn headless_morph_changes_rendered_pixels() {
+    fn morph_snapshots(morph_index: usize) -> BTreeMap<String, Vec<u8>> {
         let _ = env_logger::builder().is_test(true).try_init();
         let window_size = WindowSize::new(800, 600);
+        let mut callback = SingleCharCallback::new(window_size);
+        callback.morph_index = morph_index;
         let support = SimpleStateSupport {
             window_icon: None,
             window_title: "Morph test".to_string(),
             window_size,
             callback: Box::new(MorphSnapshotCallback {
-                inner: SingleCharCallback::new(window_size),
+                inner: callback,
                 updates: 0,
             }),
             quarity: Quarity::Middle,
@@ -319,7 +323,7 @@ mod tests {
             background_image: None,
             shader_art: None,
         };
-        let mut snapshots = BTreeMap::<String, Vec<u8>>::new();
+        let mut snapshots = BTreeMap::new();
 
         pollster::block_on(run_headless(
             support,
@@ -331,7 +335,10 @@ mod tests {
                 snapshots.insert(snapshot.name, snapshot.image.into_raw());
             },
         ));
+        snapshots
+    }
 
+    fn assert_morph_changes_rendered_pixels(snapshots: BTreeMap<String, Vec<u8>>) {
         let start = snapshots.get("start").expect("start snapshot");
         let middle = snapshots.get("middle").expect("middle snapshot");
         let end = snapshots.get("end").expect("end snapshot");
@@ -359,5 +366,17 @@ mod tests {
             0,
             "the morphed endpoint differs from the normal target glyph"
         );
+    }
+
+    #[test]
+    #[ignore = "requires a WebGPU adapter"]
+    fn headless_morph_changes_rendered_pixels() {
+        assert_morph_changes_rendered_pixels(morph_snapshots(0));
+    }
+
+    #[test]
+    #[ignore = "requires a WebGPU adapter"]
+    fn headless_color_morph_changes_rendered_pixels() {
+        assert_morph_changes_rendered_pixels(morph_snapshots(MORPHS.len() - 1));
     }
 }

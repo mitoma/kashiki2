@@ -860,6 +860,26 @@ fn windfoil_color(input: WindfoilOutput, winding: f32, even_odd: bool) -> vec4<f
     return vec4<f32>(color.rgb * alpha, alpha);
 }
 
+fn morph_windfoil_color(input: WindfoilOutput, winding: f32, even_odd: bool) -> vec4<f32> {
+    let magnitude = abs(winding);
+    let parity = magnitude - 2.0 * floor(magnitude * 0.5);
+    let coverage = select(min(magnitude, 1.0), 1.0 - abs(1.0 - parity), even_odd);
+    var from = input.color;
+    if path_header.has_layer_color != 0u {
+        from = vec4<f32>(path_header.layer_color.rgb, path_header.layer_color.a * input.color.a);
+    }
+    var to = input.color;
+    if morph_header.has_layer_color != 0u {
+        to = vec4<f32>(morph_header.layer_color.rgb, morph_header.layer_color.a * input.color.a);
+    }
+    // 片側にしか存在しないレイヤーは、実在する側と同じ色で空の輪郭から出入りする。
+    if path_header.morph_path_count == 0u { from = to; }
+    if morph_header.morph_path_count == 0u { to = from; }
+    let color = mix(from, to, input.morph_t);
+    let alpha = coverage * color.a;
+    return vec4<f32>(color.rgb * alpha, alpha);
+}
+
 fn glyph_winding(input: WindfoilOutput) -> f32 {
     let sample = local_sample(input);
     if !sample.valid { return 0.0; }
@@ -1069,10 +1089,10 @@ fn morph_glyph_winding(input: WindfoilOutput) -> f32 {
 
 @fragment
 fn fs_windfoil_morph_non_zero(input: WindfoilOutput) -> @location(0) vec4<f32> {
-    return windfoil_color(input, morph_glyph_winding(input), false);
+    return morph_windfoil_color(input, morph_glyph_winding(input), false);
 }
 
 @fragment
 fn fs_windfoil_morph_even_odd(input: WindfoilOutput) -> @location(0) vec4<f32> {
-    return windfoil_color(input, morph_glyph_winding(input), true);
+    return morph_windfoil_color(input, morph_glyph_winding(input), true);
 }

@@ -28,6 +28,7 @@ pub struct RasterizerRenderrer {
     pub(crate) overlap_bind_group: OverlapBindGroup,
     path_pipeline: wgpu::RenderPipeline,
     morph_pipeline: wgpu::RenderPipeline,
+    empty_paths: wgpu::BindGroup,
     opaque_opacity_buffer: wgpu::Buffer,
     color_texture: ScreenTexture,
     resolve_bind_group: wgpu::BindGroup,
@@ -156,6 +157,8 @@ impl RasterizerRenderrer {
             bytemuck::bytes_of(&1.0_f32),
             wgpu::BufferUsages::VERTEX,
         );
+        let empty_paths = windfoil::upload(device, queue, &[], None)
+            .expect("empty morph paths must fit in their GPU buffers");
         Self {
             device: device.clone(),
             queue: queue.clone(),
@@ -163,6 +166,7 @@ impl RasterizerRenderrer {
             overlap_bind_group,
             path_pipeline,
             morph_pipeline,
+            empty_paths,
             opaque_opacity_buffer,
             color_texture,
             resolve_bind_group,
@@ -263,7 +267,9 @@ impl RasterizerRenderrer {
                         .as_ref()
                         .and_then(|from| vertices.windfoil_draw_info(from));
                     let paths = match (morph_from, paths) {
-                        (Some([from]), [to]) => DrawPaths::Morph { from, to },
+                        (Some(from), to) => {
+                            DrawPaths::Morph(morph_layer_pairs(from, to, &self.empty_paths))
+                        }
                         _ => DrawPaths::Layers(paths),
                     };
                     draws.push(Draw {
@@ -285,9 +291,10 @@ impl RasterizerRenderrer {
                     let morph_from = instance
                         .morph_from
                         .and_then(|from| vertices.windfoil_draw_info(&from, &instance.direction));
-                    // モーフィングは単色のグリフ同士だけ。それ以外は変形後のグリフをそのまま描く。
                     let paths = match (morph_from, paths) {
-                        (Some([from]), [to]) => DrawPaths::Morph { from, to },
+                        (Some(from), to) => {
+                            DrawPaths::Morph(morph_layer_pairs(from, to, &self.empty_paths))
+                        }
                         _ => DrawPaths::Layers(paths),
                     };
                     draws.push(Draw {
@@ -344,7 +351,7 @@ impl RasterizerRenderrer {
                     pass.set_vertex_buffer(1, buffer.slice(offset..offset + size));
                     last_batch_index = Some(draw.batch_index);
                 }
-                let is_morph = matches!(draw.paths, DrawPaths::Morph { .. });
+                let is_morph = matches!(&draw.paths, DrawPaths::Morph(_));
                 if morphing != Some(is_morph) {
                     pass.set_pipeline(if is_morph {
                         &self.morph_pipeline
@@ -359,18 +366,20 @@ impl RasterizerRenderrer {
                         pass.draw(QUAD_VERTICES..QUAD_VERTICES + WARP_MESH_VERTICES, 0..count);
                     }
                 };
-                match draw.paths {
+                match &draw.paths {
                     // カラーグリフはレイヤーを描画順に重ねる。インスタンスは全レイヤーで共通。
                     DrawPaths::Layers(layers) => {
-                        for paths in layers {
+                        for paths in *layers {
                             pass.set_bind_group(1, paths, &[]);
                             draw_paths(&mut pass);
                         }
                     }
-                    DrawPaths::Morph { from, to } => {
-                        pass.set_bind_group(1, from, &[]);
-                        pass.set_bind_group(2, to, &[]);
-                        draw_paths(&mut pass);
+                    DrawPaths::Morph(layers) => {
+                        for &(from, to) in layers {
+                            pass.set_bind_group(1, from, &[]);
+                            pass.set_bind_group(2, to, &[]);
+                            draw_paths(&mut pass);
+                        }
                     }
                 }
             }
@@ -405,11 +414,8 @@ impl RasterizerRenderrer {
 enum DrawPaths<'a> {
     /// 描画順に重ねるレイヤーの bind group
     Layers(&'a [wgpu::BindGroup]),
-    /// 変形前と変形後のグリフの間をモーフィングする
-    Morph {
-        from: &'a wgpu::BindGroup,
-        to: &'a wgpu::BindGroup,
-    },
+    /// 描画順に対応付けた、変形前と変形後のレイヤー
+    Morph(Vec<(&'a wgpu::BindGroup, &'a wgpu::BindGroup)>),
 }
 
 struct Draw<'a> {
@@ -418,4 +424,46 @@ struct Draw<'a> {
     count: u32,
     may_warp: bool,
     batch_index: usize,
+}
+
+fn morph_layer_pairs<'a, T>(from: &'a [T], to: &'a [T], empty: &'a T) -> Vec<(&'a T, &'a T)> {
+    (0..from.len().max(to.len()))
+        .map(|index| {
+            (
+                from.get(index).unwrap_or(empty),
+                to.get(index).unwrap_or(empty),
+            )
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::morph_layer_pairs;
+
+    #[test]
+    fn pairs_color_layers_in_draw_order() {
+        let from = ["from-0", "from-1"];
+        let to = ["to-0", "to-1", "to-2"];
+        assert_eq!(
+            morph_layer_pairs(&from, &to, &"empty")
+                .into_iter()
+                .map(|(from, to)| (*from, *to))
+                .collect::<Vec<_>>(),
+            [("from-0", "to-0"), ("from-1", "to-1"), ("empty", "to-2")]
+        );
+    }
+
+    #[test]
+    fn unused_target_layers_fade_from_empty_geometry() {
+        let from = ["from-0", "from-1", "from-2"];
+        let to = ["to-0"];
+        assert_eq!(
+            morph_layer_pairs(&from, &to, &"empty")
+                .into_iter()
+                .map(|(from, to)| (*from, *to))
+                .collect::<Vec<_>>(),
+            [("from-0", "to-0"), ("from-1", "empty"), ("from-2", "empty")]
+        );
+    }
 }
