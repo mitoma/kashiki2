@@ -1,7 +1,7 @@
 [tools]
 # Rust ツールチェーン（rust-toolchain.toml は置かず、ここを唯一の定義とする）。
 # mr_boxington = true で cargo を mise ネイティブに mbx 経由で実行する。
-rust = { version = "1.100.1", components = ["rustfmt", "clippy"], targets = ["wasm32-unknown-unknown"], mr_boxington = true }
+rust = { version = "1.101.0", components = ["rustfmt", "clippy"], targets = ["wasm32-unknown-unknown"], mr_boxington = true }
 
 # sites 用に必要なツールのインストール
 "aqua:WebAssembly/binaryen" = "132"
