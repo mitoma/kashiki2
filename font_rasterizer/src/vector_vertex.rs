@@ -735,6 +735,79 @@ impl VertexPointKind {
     }
 }
 
+#[repr(C)]
+#[derive(Copy, Clone, Debug, bytemuck::Pod, bytemuck::Zeroable)]
+pub(crate) struct Vertex {
+    pub(crate) position: [f32; 2],
+    pub(crate) vertex_type: u32,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum FlipFlop {
+    Flip,
+    Flop,
+    Control,
+    FlipForLine,
+    FlopForLine,
+    OriginBezier,
+    OriginLine,
+    // ベジエ補助直線（フィル）三角形専用の頂点。ベジエ曲線三角形と頂点を共用しない。
+    BezierFillStart,
+    BezierFillEnd,
+}
+
+impl FlipFlop {
+    #[inline]
+    pub(crate) fn next(&self) -> Self {
+        match self {
+            FlipFlop::Flip => FlipFlop::Flop,
+            FlipFlop::Flop => FlipFlop::Flip,
+            FlipFlop::Control => FlipFlop::Control,
+            FlipFlop::FlipForLine => FlipFlop::FlipForLine,
+            FlipFlop::FlopForLine => FlipFlop::FlopForLine,
+            FlipFlop::OriginBezier => FlipFlop::OriginBezier,
+            FlipFlop::OriginLine => FlipFlop::OriginLine,
+            FlipFlop::BezierFillStart => FlipFlop::BezierFillStart,
+            FlipFlop::BezierFillEnd => FlipFlop::BezierFillEnd,
+        }
+    }
+
+    pub(crate) fn for_line(&self) -> Self {
+        match self {
+            FlipFlop::Flip => FlipFlop::FlopForLine,
+            FlipFlop::Flop => FlipFlop::FlipForLine,
+            FlipFlop::Control => FlipFlop::Control,
+            FlipFlop::FlipForLine => FlipFlop::FlipForLine,
+            FlipFlop::FlopForLine => FlipFlop::FlopForLine,
+            FlipFlop::OriginBezier => FlipFlop::OriginBezier,
+            FlipFlop::OriginLine => FlipFlop::OriginLine,
+            FlipFlop::BezierFillStart => FlipFlop::BezierFillStart,
+            FlipFlop::BezierFillEnd => FlipFlop::BezierFillEnd,
+        }
+    }
+
+    #[inline]
+    pub(crate) fn vertex_type(&self) -> u32 {
+        match self {
+            FlipFlop::Flip => 2,
+            FlipFlop::FlipForLine => 3,
+            FlipFlop::Flop => 4,
+            FlipFlop::FlopForLine => 5,
+            FlipFlop::Control => 6,
+            FlipFlop::OriginBezier => 0,
+            FlipFlop::OriginLine => 1,
+            FlipFlop::BezierFillStart => 7,
+            FlipFlop::BezierFillEnd => 8,
+        }
+    }
+}
+
+pub(crate) struct InternalVertex {
+    pub(crate) x: f32,
+    pub(crate) y: f32,
+    pub(crate) wait: FlipFlop,
+}
+
 #[cfg(test)]
 mod tests {
     use crate::vector_vertex::angle_between;
@@ -947,77 +1020,4 @@ mod tests {
             calculate_subpath_center(&closed_points, CenterPointAlgorithm::MinimizeMaximumAngle);
         assert_eq!([origin.x, origin.y], expected);
     }
-}
-
-#[repr(C)]
-#[derive(Copy, Clone, Debug, bytemuck::Pod, bytemuck::Zeroable)]
-pub(crate) struct Vertex {
-    pub(crate) position: [f32; 2],
-    pub(crate) vertex_type: u32,
-}
-
-#[derive(Clone, Copy)]
-pub(crate) enum FlipFlop {
-    Flip,
-    Flop,
-    Control,
-    FlipForLine,
-    FlopForLine,
-    OriginBezier,
-    OriginLine,
-    // ベジエ補助直線（フィル）三角形専用の頂点。ベジエ曲線三角形と頂点を共用しない。
-    BezierFillStart,
-    BezierFillEnd,
-}
-
-impl FlipFlop {
-    #[inline]
-    pub(crate) fn next(&self) -> Self {
-        match self {
-            FlipFlop::Flip => FlipFlop::Flop,
-            FlipFlop::Flop => FlipFlop::Flip,
-            FlipFlop::Control => FlipFlop::Control,
-            FlipFlop::FlipForLine => FlipFlop::FlipForLine,
-            FlipFlop::FlopForLine => FlipFlop::FlopForLine,
-            FlipFlop::OriginBezier => FlipFlop::OriginBezier,
-            FlipFlop::OriginLine => FlipFlop::OriginLine,
-            FlipFlop::BezierFillStart => FlipFlop::BezierFillStart,
-            FlipFlop::BezierFillEnd => FlipFlop::BezierFillEnd,
-        }
-    }
-
-    pub(crate) fn for_line(&self) -> Self {
-        match self {
-            FlipFlop::Flip => FlipFlop::FlopForLine,
-            FlipFlop::Flop => FlipFlop::FlipForLine,
-            FlipFlop::Control => FlipFlop::Control,
-            FlipFlop::FlipForLine => FlipFlop::FlipForLine,
-            FlipFlop::FlopForLine => FlipFlop::FlopForLine,
-            FlipFlop::OriginBezier => FlipFlop::OriginBezier,
-            FlipFlop::OriginLine => FlipFlop::OriginLine,
-            FlipFlop::BezierFillStart => FlipFlop::BezierFillStart,
-            FlipFlop::BezierFillEnd => FlipFlop::BezierFillEnd,
-        }
-    }
-
-    #[inline]
-    pub(crate) fn vertex_type(&self) -> u32 {
-        match self {
-            FlipFlop::Flip => 2,
-            FlipFlop::FlipForLine => 3,
-            FlipFlop::Flop => 4,
-            FlipFlop::FlopForLine => 5,
-            FlipFlop::Control => 6,
-            FlipFlop::OriginBezier => 0,
-            FlipFlop::OriginLine => 1,
-            FlipFlop::BezierFillStart => 7,
-            FlipFlop::BezierFillEnd => 8,
-        }
-    }
-}
-
-pub(crate) struct InternalVertex {
-    pub(crate) x: f32,
-    pub(crate) y: f32,
-    pub(crate) wait: FlipFlop,
 }
