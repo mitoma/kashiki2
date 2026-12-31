@@ -1,6 +1,7 @@
 mod card;
 mod controls;
 mod file_chooser;
+mod search_box;
 mod select_option;
 mod selectbox;
 mod single_line;
@@ -17,6 +18,7 @@ pub use controls::{
     Button, ControlClick, ControlRow, OverlayControls, Spinner, ToggleButton, WindowHeader,
 };
 pub use file_chooser::FileChooser;
+pub use search_box::SearchBox;
 pub use select_option::SelectOption;
 pub use selectbox::SelectBox;
 pub use single_line::SingleLine;

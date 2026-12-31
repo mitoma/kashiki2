@@ -103,5 +103,10 @@
         "namespace": "edit",
         "name": "highlight-ui",
         "description": "ハイライト"
+    },
+    {
+        "namespace": "edit",
+        "name": "search-ui",
+        "description": "文書内を検索"
     }
 ]

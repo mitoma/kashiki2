@@ -10,6 +10,8 @@ pub struct Editor {
     buffer: Buffer,
     undo_list: Vec<ReverseActions>,
     sender: Sender<ChangeEvent>,
+    search_origin: Option<CellPosition>,
+    search_keyword: Option<String>,
 }
 
 impl Editor {
@@ -20,6 +22,8 @@ impl Editor {
             buffer: Buffer::new(sender.clone()),
             undo_list: Vec::new(),
             sender,
+            search_origin: None,
+            search_keyword: None,
         }
     }
 
@@ -80,6 +84,22 @@ impl Editor {
                     itself.unmark();
                     return;
                 }
+                EditorOperation::Search(keyword) => {
+                    itself.search(keyword);
+                    return;
+                }
+                EditorOperation::SearchNext => {
+                    itself.search_next();
+                    return;
+                }
+                EditorOperation::SearchPrevious => {
+                    itself.search_previous();
+                    return;
+                }
+                EditorOperation::ClearSearch => {
+                    itself.clear_search();
+                    return;
+                }
                 _ => (),
             }
             let reverse_actions = BufferApplyer::apply_action(
@@ -125,6 +145,42 @@ impl Editor {
                 .unwrap();
             self.mark = None;
         }
+    }
+
+    fn search(&mut self, keyword: &str) {
+        if let Some(previous) = self.search_keyword.take() {
+            self.buffer.unhighlight(&previous);
+        }
+        if keyword.is_empty() {
+            return;
+        }
+        self.search_origin.get_or_insert(self.main_caret.position);
+        self.buffer.highlight(keyword);
+        self.buffer.move_to_search_match(
+            &mut self.main_caret,
+            self.search_origin.unwrap(),
+            keyword,
+        );
+        self.search_keyword = Some(keyword.to_owned());
+    }
+
+    fn search_next(&mut self) {
+        if let Some(keyword) = self.search_keyword.clone() {
+            self.buffer.move_to_next(&mut self.main_caret, &keyword);
+        }
+    }
+
+    fn search_previous(&mut self) {
+        if let Some(keyword) = self.search_keyword.clone() {
+            self.buffer.move_to_previous(&mut self.main_caret, &keyword);
+        }
+    }
+
+    fn clear_search(&mut self) {
+        if let Some(keyword) = self.search_keyword.take() {
+            self.buffer.unhighlight(&keyword);
+        }
+        self.search_origin = None;
     }
 
     pub fn to_buffer_string(&self) -> String {
@@ -180,4 +236,52 @@ pub enum ChangeEvent {
     AddCaret(Caret),
     MoveCaret { from: Caret, to: Caret },
     RemoveCaret(Caret),
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::mpsc::channel;
+
+    use super::*;
+
+    #[test]
+    fn incremental_search_updates_from_the_original_caret_and_wraps() {
+        let (sender, receiver) = channel();
+        let mut editor = Editor::new(sender);
+        editor.operation(&EditorOperation::InsertString(
+            "first target\nmiddle\nlast target".to_owned(),
+        ));
+        receiver.try_iter().for_each(drop);
+
+        editor.operation(&EditorOperation::Search("target".to_owned()));
+        assert_eq!(editor.main_caret().position, [0, 6].into());
+        editor.operation(&EditorOperation::SearchNext);
+        assert_eq!(editor.main_caret().position, [2, 5].into());
+        editor.operation(&EditorOperation::SearchPrevious);
+        assert_eq!(editor.main_caret().position, [0, 6].into());
+
+        editor.operation(&EditorOperation::Search("middle".to_owned()));
+        assert_eq!(editor.main_caret().position, [1, 0].into());
+        editor.operation(&EditorOperation::ClearSearch);
+
+        let events = receiver.try_iter().collect::<Vec<_>>();
+        assert!(events.iter().any(|event| matches!(
+            event,
+            ChangeEvent::UnSelectChar(character) if character.position == [1, 0].into()
+        )));
+    }
+
+    #[test]
+    fn empty_search_does_not_highlight_or_move() {
+        let (sender, receiver) = channel();
+        let mut editor = Editor::new(sender);
+        editor.operation(&EditorOperation::InsertString("text".to_owned()));
+        receiver.try_iter().for_each(drop);
+
+        let caret = editor.main_caret();
+        editor.operation(&EditorOperation::Search(String::new()));
+
+        assert_eq!(editor.main_caret().position, caret.position);
+        assert!(receiver.try_iter().next().is_none());
+    }
 }

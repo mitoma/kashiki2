@@ -130,6 +130,7 @@ mod tests {
             "C-Z K tagbase-memo:close-memo",
             "C-X C-F tagbase-memo:open-memo-ui",
             "C-X C M categorized-memo:move-category-ui",
+            "C-S-F edit:search-ui",
             "F10 kashikishi:toggle-info-panel",
             "C-X C-S kashikishi:save",
         ] {
@@ -138,5 +139,16 @@ mod tests {
                 "{setting}"
             );
         }
+    }
+
+    #[test]
+    fn edit_search_is_available_in_the_command_palette() {
+        let repository = ActionRepository::default();
+        assert!(
+            repository
+                .load_actions(ActionNamespace::Edit)
+                .iter()
+                .any(|action| action.name == "search-ui")
+        );
     }
 }

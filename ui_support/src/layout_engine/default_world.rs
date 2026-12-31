@@ -730,6 +730,13 @@ impl World for DefaultWorld {
         }
     }
 
+    fn document_editor_operation(&mut self, op: &EditorOperation) {
+        self.world_updated = true;
+        if let Some(model) = self.models.get_mut(self.focus) {
+            model.editor_operation(op);
+        }
+    }
+
     fn text_edit_controls(&self) -> Option<super::TextEditControls> {
         if self.has_modal() {
             return None;
@@ -1232,6 +1239,27 @@ mod font_change_tests {
         world.editor_operation(&EditorOperation::InsertChar('?'));
         assert_eq!(world.modal_models[0].model.to_string(), "?m");
         assert_eq!(world.models[0].to_string(), "!a");
+    }
+
+    #[test]
+    fn document_editor_operation_bypasses_top_modal() {
+        let mut world = DefaultWorld::new(WindowSize::new(800, 600));
+        world.models = vec![Box::new(crate::ui::TextEdit::with_test_chars(
+            Vec3::ZERO,
+            &[('d', Vec3::ZERO)],
+        ))];
+        world.modal_models.push(ModalModel {
+            model: Box::new(crate::ui::TextEdit::with_test_chars(
+                Vec3::ZERO,
+                &[('m', Vec3::ZERO)],
+            )),
+            order: 0,
+        });
+
+        world.document_editor_operation(&EditorOperation::InsertChar('!'));
+
+        assert_eq!(world.models[0].to_string(), "d!");
+        assert_eq!(world.modal_models[0].model.to_string(), "m");
     }
 
     #[test]

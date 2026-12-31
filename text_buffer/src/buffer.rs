@@ -310,6 +310,9 @@ impl Buffer {
 
     #[inline]
     fn highlight_positions(&self, highlight_string: &str) -> Vec<CellPosition> {
+        if highlight_string.is_empty() {
+            return Vec::new();
+        }
         let mut result = Vec::new();
         for line in &self.lines {
             let line_string = line.to_line_string();
@@ -379,6 +382,22 @@ impl Buffer {
             .map(|pos| {
                 caret.move_to(*pos, &self.sender);
             });
+    }
+
+    pub(crate) fn move_to_search_match(
+        &mut self,
+        caret: &mut Caret,
+        from: CellPosition,
+        keyword: &str,
+    ) {
+        let positions = self.highlight_positions(keyword);
+        if let Some(position) = positions
+            .iter()
+            .find(|position| **position >= from)
+            .or(positions.first())
+        {
+            caret.move_to(*position, &self.sender);
+        }
     }
 }
 

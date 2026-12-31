@@ -36,6 +36,7 @@ A-D edit:delete-word
 C-M edit:return
 C-Space edit:mark
 C-G edit:unmark
+Escape edit:unmark
 C-S-V edit:paste
 S-Insert edit:paste-rich-text
 A-W edit:copy
@@ -79,6 +80,7 @@ C-X O     world:look-other-pane
 C-X B     world:switch-model
 C-X Key0  world:unsplit
 C-X Key1  world:unsplit
+C-S-F     edit:search-ui
 C-Right   world:look-next
 C-Left    world:look-prev
 C-A-Right world:look-next(fit-both)
