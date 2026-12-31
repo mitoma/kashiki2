@@ -75,7 +75,22 @@ const MORPHS: &[(char, char, MorphPairing)] = &[
     ('i', 'o', MorphPairing::TailPadding),
     ('あ', 'ア', MorphPairing::TailPadding),
     ('永', '炊', MorphPairing::TailPadding),
+    // 絵文字 → 絵文字
     ('🐖', '🔥', MorphPairing::Proportional),
+    ('🍎', '⭐', MorphPairing::TailPadding),
+    ('🌞', '🌙', MorphPairing::Proportional),
+    ('🍄', '🌸', MorphPairing::TailPadding),
+    ('🐟', '🚀', MorphPairing::Proportional),
+    // 文字 → 絵文字
+    ('A', '🚀', MorphPairing::Proportional),
+    ('火', '🔥', MorphPairing::TailPadding),
+    ('家', '🏠', MorphPairing::Proportional),
+    ('花', '🌸', MorphPairing::TailPadding),
+    // 絵文字 → 文字
+    ('🐖', '豚', MorphPairing::Proportional),
+    ('🔥', '火', MorphPairing::TailPadding),
+    ('🌙', '月', MorphPairing::Proportional),
+    ('🐟', '魚', MorphPairing::TailPadding),
 ];
 
 fn morph_glyphs(context: &UiContext, index: usize) -> GlyphInstances {
@@ -234,13 +249,50 @@ impl SimpleStateCallback for SingleCharCallback {
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests {
-    use std::collections::BTreeMap;
+    use std::{collections::BTreeMap, sync::Arc};
+
+    use font_collector::FontCollector;
+    use font_rasterizer::{
+        char_width_calcurator::CharWidth, font_converter::convert_char_to_vector_vertices,
+    };
 
     use super::*;
     use ui_support::{
         action_recorder::snapshot_action,
         headless::{HeadlessOptions, run_headless},
     };
+
+    #[test]
+    fn every_demo_morph_pair_has_glyph_outlines() {
+        let collector = FontCollector::default();
+        let fonts = vec![
+            collector.convert_font(FONT_DATA.to_vec(), None).unwrap(),
+            collector
+                .convert_font(COLOR_EMOJI_FONT_DATA.to_vec(), None)
+                .unwrap(),
+            collector
+                .convert_font(EMOJI_FONT_DATA.to_vec(), None)
+                .unwrap(),
+        ];
+        let fonts = Arc::new(fonts);
+        for &(from, to, _) in MORPHS {
+            for character in [from, to] {
+                let (horizontal, _) = convert_char_to_vector_vertices(
+                    fonts.clone(),
+                    None,
+                    character,
+                    CharWidth::Wide,
+                )
+                .unwrap_or_else(|error| {
+                    panic!("failed to convert demo morph character {character}: {error}")
+                });
+                assert!(
+                    !horizontal.curves().is_empty(),
+                    "demo morph character {character} has no outline"
+                );
+            }
+        }
+    }
 
     struct MorphSnapshotCallback {
         inner: SingleCharCallback,
@@ -382,6 +434,30 @@ mod tests {
     #[test]
     #[ignore = "requires a WebGPU adapter"]
     fn headless_color_morph_changes_rendered_pixels() {
-        assert_morph_changes_rendered_pixels(morph_snapshots(MORPHS.len() - 1));
+        let index = MORPHS
+            .iter()
+            .position(|&(from, to, _)| (from, to) == ('🐖', '🔥'))
+            .expect("emoji-to-emoji morph");
+        assert_morph_changes_rendered_pixels(morph_snapshots(index));
+    }
+
+    #[test]
+    #[ignore = "requires a WebGPU adapter"]
+    fn headless_text_to_color_morph_changes_rendered_pixels() {
+        let index = MORPHS
+            .iter()
+            .position(|&(from, to, _)| (from, to) == ('A', '🚀'))
+            .expect("text-to-emoji morph");
+        assert_morph_changes_rendered_pixels(morph_snapshots(index));
+    }
+
+    #[test]
+    #[ignore = "requires a WebGPU adapter"]
+    fn headless_color_to_text_morph_changes_rendered_pixels() {
+        let index = MORPHS
+            .iter()
+            .position(|&(from, to, _)| (from, to) == ('🐟', '魚'))
+            .expect("emoji-to-text morph");
+        assert_morph_changes_rendered_pixels(morph_snapshots(index));
     }
 }
