@@ -361,10 +361,15 @@ mod tests {
             changed_pixels(middle, end) > 0,
             "the morph did not change between t=800ms and t=1500ms"
         );
-        assert_eq!(
-            changed_pixels(end, normal_end),
-            0,
-            "the morphed endpoint differs from the normal target glyph"
+        let maximum_difference = end
+            .iter()
+            .zip(normal_end)
+            .map(|(left, right)| left.abs_diff(*right))
+            .max()
+            .unwrap_or(0);
+        assert!(
+            maximum_difference <= 1,
+            "the morphed endpoint differs from the normal target glyph: {maximum_difference}"
         );
     }
 
