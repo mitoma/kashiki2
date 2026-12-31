@@ -288,7 +288,7 @@ impl ApplicationHandler for App {
             return;
         };
 
-        if let Ok((state, window_size, flags)) = self.state_sender_receiver.1.recv() {
+        if let Ok((state, window_size, flags)) = self.state_sender_receiver.1.try_recv() {
             use winit::dpi::PhysicalSize;
 
             let render_rate_adjuster = RenderRateAdjuster::new(120, 5);
@@ -350,6 +350,8 @@ impl ApplicationHandler for App {
 
         record_start_of_phase("state input");
         let input_result = state.input(&event);
+        #[cfg(target_arch = "wasm32")]
+        let redraw_after_input = matches!(input_result, InputResult::InputConsumed);
 
         match input_result {
             InputResult::InputConsumed => {
@@ -525,6 +527,10 @@ impl ApplicationHandler for App {
                     _ => {}
                 }
             }
+        }
+        #[cfg(target_arch = "wasm32")]
+        if redraw_after_input {
+            window.request_redraw();
         }
         // input イベント後に連鎖して action が発生するケースがあるのでここで処理していく
         if state.device_lost() {

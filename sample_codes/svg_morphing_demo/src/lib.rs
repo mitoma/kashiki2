@@ -1,6 +1,9 @@
 mod svg_frames;
 
-use std::collections::HashSet;
+use std::{
+    collections::HashSet,
+    sync::atomic::{AtomicU8, Ordering},
+};
 
 use font_collector::FontRepository;
 use font_rasterizer::{
@@ -32,6 +35,24 @@ const MOVE_SPEED: f32 = 0.42;
 const CHARACTER_SCALE: f32 = 0.62;
 const STEP_DURATION: Duration = Duration::from_millis(240);
 
+static PRESSED_ARROWS_FROM_JS: AtomicU8 = AtomicU8::new(0);
+
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen)]
+pub fn set_arrow_pressed(code: &str, pressed: bool) {
+    let bit = match code {
+        "ArrowUp" => 1 << 0,
+        "ArrowDown" => 1 << 1,
+        "ArrowLeft" => 1 << 2,
+        "ArrowRight" => 1 << 3,
+        _ => return,
+    };
+    if pressed {
+        PRESSED_ARROWS_FROM_JS.fetch_or(bit, Ordering::Relaxed);
+    } else {
+        PRESSED_ARROWS_FROM_JS.fetch_and(!bit, Ordering::Relaxed);
+    }
+}
+
 #[cfg_attr(target_arch = "wasm32", wasm_bindgen(start))]
 pub async fn run() {
     let window_size = WindowSize::new(1024, 768);
@@ -60,6 +81,17 @@ enum Arrow {
 }
 
 impl Arrow {
+    #[cfg(target_arch = "wasm32")]
+    fn from_js_bit(bit: u8) -> Self {
+        match bit {
+            1 => Self::Up,
+            2 => Self::Down,
+            4 => Self::Left,
+            8 => Self::Right,
+            _ => unreachable!("invalid arrow bit"),
+        }
+    }
+
     fn from_key(key: &Key) -> Option<Self> {
         match key {
             Key::Named(NamedKey::ArrowUp) => Some(Self::Up),
@@ -167,6 +199,28 @@ impl CharacterDemo {
         self.replace_frame(context, facing, scale);
     }
 
+    fn set_arrow_pressed(&mut self, context: &UiContext, arrow: Arrow, pressed: bool) {
+        if pressed {
+            if self.pressed.insert(arrow) {
+                self.start_walking(context, arrow);
+            }
+        } else {
+            self.pressed.remove(&arrow);
+        }
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    fn sync_arrow_state_from_js(&mut self, context: &UiContext) {
+        let pressed = PRESSED_ARROWS_FROM_JS.load(Ordering::Relaxed);
+        for bit in [1 << 0, 1 << 1, 1 << 2, 1 << 3] {
+            let arrow = Arrow::from_js_bit(bit);
+            let next = pressed & bit != 0;
+            if self.pressed.contains(&arrow) != next {
+                self.set_arrow_pressed(context, arrow, next);
+            }
+        }
+    }
+
     fn movement_vector(&self) -> Vec2 {
         self.pressed
             .iter()
@@ -200,6 +254,9 @@ impl SimpleStateCallback for CharacterDemo {
     }
 
     fn update(&mut self, context: &UiContext) {
+        #[cfg(target_arch = "wasm32")]
+        self.sync_arrow_state_from_js(context);
+
         let now = Instant::now();
         let dt = (now - self.last_update).min(Duration::from_millis(50));
         self.last_update = now;
@@ -217,7 +274,6 @@ impl SimpleStateCallback for CharacterDemo {
                 self.replace_frame(context, facing, scale);
             }
         }
-
         if let Some(character) = self.character.as_mut()
             && let Some(instance) = character.get_mut(
                 &font_rasterizer::vector_instances::InstanceKey::Monotonic(0),
@@ -249,14 +305,8 @@ impl SimpleStateCallback for CharacterDemo {
         };
 
         match state {
-            ElementState::Pressed => {
-                if self.pressed.insert(arrow) {
-                    self.start_walking(context, arrow);
-                }
-            }
-            ElementState::Released => {
-                self.pressed.remove(&arrow);
-            }
+            ElementState::Pressed => self.set_arrow_pressed(context, arrow, true),
+            ElementState::Released => self.set_arrow_pressed(context, arrow, false),
         }
         InputResult::InputConsumed
     }
@@ -276,5 +326,8 @@ impl SimpleStateCallback for CharacterDemo {
         RenderData::single_batch(&self.camera, vec![], vectors, vec![], vec![])
     }
 
-    fn shutdown(&mut self, _context: &UiContext) {}
+    fn shutdown(&mut self, _context: &UiContext) {
+        #[cfg(target_arch = "wasm32")]
+        PRESSED_ARROWS_FROM_JS.store(0, Ordering::Relaxed);
+    }
 }
