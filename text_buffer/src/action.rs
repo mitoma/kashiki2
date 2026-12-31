@@ -40,6 +40,10 @@ pub enum EditorOperation {
     Highlight(String),
     MoveToNext(String),
     MoveToPrevious(String),
+    Search(String),
+    SearchNext,
+    SearchPrevious,
+    ClearSearch,
 }
 
 impl EditorOperation {
@@ -324,6 +328,10 @@ impl BufferApplyer {
             EditorOperation::Highlight(keyword) => {
                 buffer.highlight(keyword);
             }
+            EditorOperation::Search(_)
+            | EditorOperation::SearchNext
+            | EditorOperation::SearchPrevious
+            | EditorOperation::ClearSearch => {}
             EditorOperation::Noop => {}
             EditorOperation::Undo => {}
             EditorOperation::Mark => {}

@@ -81,6 +81,11 @@ impl ActionProcessorStore {
         self.add_processor(Box::new(EditCut));
         self.add_processor(Box::new(EditHighlightUi));
         self.add_processor(Box::new(EditHighlight));
+        self.add_processor(Box::new(EditSearchUi));
+        self.add_processor(Box::new(EditSearchUpdate));
+        self.add_processor(Box::new(EditSearchNext));
+        self.add_processor(Box::new(EditSearchPrevious));
+        self.add_processor(Box::new(EditSearchClose));
     }
 
     pub fn add_default_world_processors(&mut self) {

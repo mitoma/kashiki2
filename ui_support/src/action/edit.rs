@@ -1,7 +1,11 @@
 use stroke_parser::{Action, ActionArgument, CommandName, CommandNamespace};
 use text_buffer::action::EditorOperation;
 
-use crate::{UiContext, layout_engine::World, ui::TextInput};
+use crate::{
+    UiContext,
+    layout_engine::World,
+    ui::{SearchBox, TextInput},
+};
 
 use super::{ActionProcessor, InputResult};
 
@@ -250,6 +254,121 @@ impl ActionProcessor for EditHighlight {
         if let ActionArgument::String2(keyword, _) = arg {
             world.editor_operation(&EditorOperation::Highlight(keyword.clone()));
         }
+        InputResult::InputConsumed
+    }
+}
+
+pub struct EditSearchUi;
+impl ActionProcessor for EditSearchUi {
+    fn namespace(&self) -> CommandNamespace {
+        "edit".into()
+    }
+
+    fn name(&self) -> CommandName {
+        "search-ui".into()
+    }
+
+    fn process(
+        &self,
+        _arg: &ActionArgument,
+        context: &UiContext,
+        world: &mut dyn World,
+    ) -> InputResult {
+        if world.has_modal() || world.model_length() == 0 {
+            return InputResult::InputConsumed;
+        }
+        world.document_editor_operation(&EditorOperation::UnMark);
+        world.document_editor_operation(&EditorOperation::ClearSearch);
+        context.register_string("文書内検索".to_owned());
+        world.add_modal(Box::new(SearchBox::new(context)));
+        world.re_layout();
+        world.look_modal(crate::camera::CameraAdjustment::FitBoth);
+        InputResult::InputConsumed
+    }
+}
+
+pub struct EditSearchUpdate;
+impl ActionProcessor for EditSearchUpdate {
+    fn namespace(&self) -> CommandNamespace {
+        "edit".into()
+    }
+
+    fn name(&self) -> CommandName {
+        "search-update".into()
+    }
+
+    fn process(
+        &self,
+        arg: &ActionArgument,
+        _context: &UiContext,
+        world: &mut dyn World,
+    ) -> InputResult {
+        if let ActionArgument::String(query) = arg {
+            world.document_editor_operation(&EditorOperation::Search(query.clone()));
+        }
+        InputResult::InputConsumed
+    }
+}
+
+pub struct EditSearchNext;
+impl ActionProcessor for EditSearchNext {
+    fn namespace(&self) -> CommandNamespace {
+        "edit".into()
+    }
+
+    fn name(&self) -> CommandName {
+        "search-next".into()
+    }
+
+    fn process(
+        &self,
+        _arg: &ActionArgument,
+        _context: &UiContext,
+        world: &mut dyn World,
+    ) -> InputResult {
+        world.document_editor_operation(&EditorOperation::SearchNext);
+        InputResult::InputConsumed
+    }
+}
+
+pub struct EditSearchPrevious;
+impl ActionProcessor for EditSearchPrevious {
+    fn namespace(&self) -> CommandNamespace {
+        "edit".into()
+    }
+
+    fn name(&self) -> CommandName {
+        "search-previous".into()
+    }
+
+    fn process(
+        &self,
+        _arg: &ActionArgument,
+        _context: &UiContext,
+        world: &mut dyn World,
+    ) -> InputResult {
+        world.document_editor_operation(&EditorOperation::SearchPrevious);
+        InputResult::InputConsumed
+    }
+}
+
+pub struct EditSearchClose;
+impl ActionProcessor for EditSearchClose {
+    fn namespace(&self) -> CommandNamespace {
+        "edit".into()
+    }
+
+    fn name(&self) -> CommandName {
+        "search-close".into()
+    }
+
+    fn process(
+        &self,
+        _arg: &ActionArgument,
+        _context: &UiContext,
+        world: &mut dyn World,
+    ) -> InputResult {
+        world.document_editor_operation(&EditorOperation::ClearSearch);
         InputResult::InputConsumed
     }
 }

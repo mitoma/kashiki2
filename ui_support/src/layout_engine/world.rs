@@ -105,6 +105,10 @@ pub trait World {
     fn has_modal(&self) -> bool;
 
     fn editor_operation(&mut self, op: &EditorOperation);
+    /// モーダルを開いていても、フォーカス中の通常モデルへ編集操作を適用する。
+    fn document_editor_operation(&mut self, op: &EditorOperation) {
+        self.editor_operation(op);
+    }
     fn model_operation(&mut self, op: &ModelOperation);
     fn text_edit_controls(&self) -> Option<TextEditControls> {
         None
